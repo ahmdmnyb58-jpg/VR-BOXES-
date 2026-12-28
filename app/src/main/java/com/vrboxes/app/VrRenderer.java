@@ -26,6 +26,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
     volatile boolean showMenu = true;
     volatile float cursorX = 0.5f, cursorY = 0.5f;
     volatile Bitmap menu, bar;
+    // Where the head is pointing, in radians from the centre
+    volatile float yaw, pitch;
     // Lens settings
     volatile float separation = 0f, size = 1f, lift = 0f, distortion = 0.2f;
 
@@ -141,8 +143,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
             screenH = (int) (height * 0.7f);
             screenW = screenH * WIDTH / HEIGHT;
         }
-        int left = (eye - screenW) / 2;
-        int bottom = (height - screenH) / 2 + screenH / 12;
+        // The screen stays in place, so it moves opposite to the head
+        float pixelsPerRadian = eye / 1.4f;
+        int left = (eye - screenW) / 2 - (int) (yaw * pixelsPerRadian);
+        int bottom = (height - screenH) / 2 + screenH / 12 - (int) (pitch * pixelsPerRadian);
 
         GLES20.glViewport(left, bottom, screenW, screenH);
         if (showMenu) {

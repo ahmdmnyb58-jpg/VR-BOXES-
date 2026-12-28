@@ -11,6 +11,10 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.os.Handler;
@@ -52,6 +56,11 @@ public class MainActivity extends Activity {
     private Surface surface;
     private int page;
     private boolean lensPage;
+
+    private boolean headTracking;
+    private SensorManager sensors;
+    private Sensor rotationSensor;
+    private float[] centre;
 
     // Lens settings, in the order shown on screen
     private static final String[] NAMES = {"المسافة بين العينين", "حجم الصورة",
@@ -113,6 +122,9 @@ public class MainActivity extends Activity {
             lens[i] = getPreferences(MODE_PRIVATE).getInt(KEYS[i], DEFAULTS[i]);
         }
         applyLens();
+        headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
+        sensors = getSystemService(SensorManager.class);
+        rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         loadApps();
         drawMenu();
 
@@ -148,6 +160,11 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         view.onResume();
+        recentre();
+        if (rotationSensor != null) {
+            sensors.registerListener(headListener, rotationSensor,
+                    SensorManager.SENSOR_DELAY_GAME);
+        }
         WindowInsetsController insets = getWindow().getInsetsController();
         if (insets != null) {
             insets.hide(WindowInsets.Type.systemBars());
@@ -157,6 +174,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        sensors.unregisterListener(headListener);
         view.onPause();
         super.onPause();
     }
@@ -176,6 +194,40 @@ public class MainActivity extends Activity {
             view.requestFocus();
             view.requestPointerCapture();
         }
+    }
+
+    // ---------- Head tracking ----------
+
+    private final SensorEventListener headListener = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent event) {
+            if (!headTracking) return;
+            float[] now = new float[9];
+            SensorManager.getRotationMatrixFromVector(now, event.values);
+            if (centre == null) centre = now;
+
+            // Viewing direction (back of the phone) seen from the centre position
+            float[] forward = new float[3];
+            for (int i = 0; i < 3; i++) {
+                for (int world = 0; world < 3; world++) {
+                    forward[i] -= centre[world * 3 + i] * now[world * 3 + 2];
+                }
+            }
+            boolean flipped = getDisplay().getRotation() == Surface.ROTATION_270;
+            float right = flipped ? forward[1] : -forward[1];
+            float up = flipped ? -forward[0] : forward[0];
+            renderer.yaw = (float) Math.atan2(right, -forward[2]);
+            renderer.pitch = (float) Math.atan2(up, -forward[2]);
+        }
+
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
+
+    /** The current head direction becomes the middle of the screen. */
+    private void recentre() {
+        centre = null;
+        renderer.yaw = 0;
+        renderer.pitch = 0;
     }
 
     // ---------- Menu ----------
@@ -235,22 +287,36 @@ public class MainActivity extends Activity {
         paint.setColor(Color.WHITE);
         paint.setTextSize(52);
         paint.setTextAlign(Paint.Align.CENTER);
-        if (lensPage) {
-            canvas.drawText("إعادة للأصل", 320, 78, paint);
-            canvas.drawText("تم", 960, 78, paint);
-            canvas.drawRect(638, 15, 642, 105, paint);
-        } else if (renderer.showMenu) {
-            canvas.drawText("التالية", 213, 78, paint);
-            canvas.drawText("العدسة", 640, 78, paint);
-            canvas.drawText("السابقة", 1067, 78, paint);
-            canvas.drawRect(425, 15, 429, 105, paint);
-            canvas.drawRect(851, 15, 855, 105, paint);
-        } else {
-            canvas.drawText("رجوع", 320, 78, paint);
-            canvas.drawText("القائمة", 960, 78, paint);
-            canvas.drawRect(638, 15, 642, 105, paint);
+        String[] buttons = barButtons();
+        float w = 1280f / buttons.length;
+        paint.setTextSize(46);
+        for (int i = 0; i < buttons.length; i++) {
+            canvas.drawText(buttons[i], w * i + w / 2, 78, paint);
+            if (i > 0) canvas.drawRect(w * i - 2, 15, w * i + 2, 105, paint);
         }
         renderer.bar = bitmap;
+    }
+
+    private String[] barButtons() {
+        if (lensPage) return new String[]{"إعادة للأصل", "توسيط", "تم"};
+        if (renderer.showMenu) return new String[]{"التالية", "توسيط", "الإعدادات", "السابقة"};
+        return new String[]{"رجوع", "توسيط", "القائمة"};
+    }
+
+    private void clickBar(float x) {
+        String[] buttons = barButtons();
+        switch (buttons[Math.min(buttons.length - 1, (int) (x * buttons.length))]) {
+            case "التالية": turnPage(1); break;
+            case "السابقة": turnPage(-1); break;
+            case "توسيط": recentre(); break;
+            case "الإعدادات": drawLensPage(); break;
+            case "رجوع": send(IVrService::back); break;
+            case "القائمة":
+            case "تم": showMenu(true); break;
+            default:
+                System.arraycopy(DEFAULTS, 0, lens, 0, lens.length);
+                saveLens();
+        }
     }
 
     private void showMenu(boolean show) {
@@ -283,33 +349,35 @@ public class MainActivity extends Activity {
         canvas.drawColor(Color.rgb(18, 22, 34));
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextAlign(Paint.Align.CENTER);
+        paint.setColor(Color.WHITE);
+        paint.setTextSize(48);
+        canvas.drawText("حركة الرأس: " + (rotationSensor == null ? "غير متوفرة"
+                : headTracking ? "شغالة" : "طافية"), 640, 4 * 144 + 90, paint);
         for (int i = 0; i < NAMES.length; i++) {
-            int top = i * 180;
+            int top = i * 144;
             paint.setColor(Color.rgb(50, 56, 76));
-            canvas.drawRoundRect(40, top + 30, 280, top + 150, 30, 30, paint);
-            canvas.drawRoundRect(1000, top + 30, 1240, top + 150, 30, 30, paint);
+            canvas.drawRoundRect(40, top + 12, 280, top + 132, 30, 30, paint);
+            canvas.drawRoundRect(1000, top + 12, 1240, top + 132, 30, 30, paint);
             paint.setColor(Color.WHITE);
             paint.setTextSize(80);
-            canvas.drawText("−", 160, top + 118, paint);
-            canvas.drawText("+", 1120, top + 118, paint);
+            canvas.drawText("−", 160, top + 100, paint);
+            canvas.drawText("+", 1120, top + 100, paint);
             paint.setTextSize(48);
-            canvas.drawText(NAMES[i] + ": " + lens[i], 640, top + 108, paint);
+            canvas.drawText(NAMES[i] + ": " + lens[i], 640, top + 90, paint);
         }
         renderer.menu = bitmap;
         drawBar();
     }
 
     private void clickLensPage(float x, float y) {
-        if (y > 1f) {
-            if (x < 0.5f) {
-                System.arraycopy(DEFAULTS, 0, lens, 0, lens.length);
-                saveLens();
-            } else {
-                showMenu(true);
-            }
+        int row = Math.min(4, (int) (y * 5));
+        if (row == 4) {
+            headTracking = !headTracking;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
+            recentre();
+            drawLensPage();
             return;
         }
-        int row = Math.min(3, (int) (y * 4));
         int step = x < 0.3f ? -1 : x > 0.7f ? 1 : 0;
         if (step == 0) return;
         int amount = row == 3 || row == 1 ? 5 : 2;
@@ -359,20 +427,12 @@ public class MainActivity extends Activity {
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
 
-        if (lensPage) {
-            clickLensPage(x, y);
+        if (y > 1f) {
+            clickBar(x);
             return;
         }
-        if (y > 1f) {
-            if (renderer.showMenu) {
-                if (x < 0.333f) turnPage(1);
-                else if (x > 0.667f) turnPage(-1);
-                else drawLensPage();
-            } else if (x < 0.5f) {
-                send(IVrService::back);
-            } else {
-                showMenu(true);
-            }
+        if (lensPage) {
+            clickLensPage(x, y);
             return;
         }
         if (renderer.showMenu) {
@@ -506,6 +566,9 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_BACK:
             case KeyEvent.KEYCODE_BUTTON_B:
                 if (first) back();
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_L1:
+                if (first) recentre();
                 return true;
             case KeyEvent.KEYCODE_BUTTON_X:
             case KeyEvent.KEYCODE_BUTTON_Y:
