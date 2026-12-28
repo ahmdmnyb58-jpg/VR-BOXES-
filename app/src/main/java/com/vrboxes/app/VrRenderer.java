@@ -1,0 +1,181 @@
+package com.vrboxes.app;
+
+import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.function.Consumer;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/** Draws the same picture once for each eye. */
+class VrRenderer implements GLSurfaceView.Renderer {
+
+    static final int WIDTH = 1280;
+    static final int HEIGHT = 720;
+
+    // Changed from the UI thread
+    volatile boolean showMenu = true;
+    volatile float cursorX = 0.5f, cursorY = 0.5f;
+    volatile Bitmap menu, bar;
+
+    private final Consumer<Surface> onSurface;
+    private final float[] matrix = new float[16];
+    private final FloatBuffer quad = buffer(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
+
+    private SurfaceTexture surfaceTexture;
+    private int videoTexture, menuTexture, barTexture;
+    private int videoProgram, imageProgram, dotProgram;
+    private Bitmap uploadedMenu, uploadedBar;
+    private int width, height;
+
+    VrRenderer(Consumer<Surface> onSurface) {
+        this.onSurface = onSurface;
+    }
+
+    private static final String VERTEX =
+            "attribute vec2 p; uniform mat4 m; uniform float flip; varying vec2 uv; varying vec2 pos;"
+            + "void main(){ pos = p; vec2 t = p * 0.5 + 0.5;"
+            + "if (flip > 0.5) t.y = 1.0 - t.y;"
+            + "uv = (m * vec4(t, 0.0, 1.0)).xy; gl_Position = vec4(p, 0.0, 1.0); }";
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        videoProgram = program(
+                "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float; uniform samplerExternalOES s; varying vec2 uv;"
+                + "void main(){ gl_FragColor = texture2D(s, uv); }");
+        imageProgram = program(
+                "precision mediump float; uniform sampler2D s; varying vec2 uv;"
+                + "void main(){ gl_FragColor = texture2D(s, uv); }");
+        dotProgram = program(
+                "precision mediump float; varying vec2 pos;"
+                + "void main(){ float d = length(pos); if (d > 1.0) discard;"
+                + "gl_FragColor = d > 0.65 ? vec4(0.0,0.0,0.0,1.0) : vec4(1.0); }");
+
+        int[] ids = new int[3];
+        GLES20.glGenTextures(3, ids, 0);
+        videoTexture = ids[0];
+        menuTexture = ids[1];
+        barTexture = ids[2];
+        setup(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture);
+        setup(GLES20.GL_TEXTURE_2D, menuTexture);
+        setup(GLES20.GL_TEXTURE_2D, barTexture);
+        uploadedMenu = null;
+        uploadedBar = null;
+
+        surfaceTexture = new SurfaceTexture(videoTexture);
+        surfaceTexture.setDefaultBufferSize(WIDTH, HEIGHT);
+        onSurface.accept(new Surface(surfaceTexture));
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int w, int h) {
+        width = w;
+        height = h;
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        surfaceTexture.updateTexImage();
+        float[] videoMatrix = new float[16];
+        surfaceTexture.getTransformMatrix(videoMatrix);
+        android.opengl.Matrix.setIdentityM(matrix, 0);
+
+        GLES20.glViewport(0, 0, width, height);
+        GLES20.glClearColor(0.02f, 0.03f, 0.06f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+        Bitmap m = menu;
+        if (m != null && m != uploadedMenu) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, menuTexture);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, m, 0);
+            uploadedMenu = m;
+        }
+        Bitmap b = bar;
+        if (b != null && b != uploadedBar) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, barTexture);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0);
+            uploadedBar = b;
+        }
+
+        int eye = width / 2;
+        int screenW = (int) (eye * 0.84f);
+        int screenH = screenW * HEIGHT / WIDTH;
+        if (screenH > height * 0.7f) {
+            screenH = (int) (height * 0.7f);
+            screenW = screenH * WIDTH / HEIGHT;
+        }
+        for (int i = 0; i < 2; i++) {
+            int left = i * eye + (eye - screenW) / 2;
+            int bottom = (height - screenH) / 2 + screenH / 12;
+
+            GLES20.glViewport(left, bottom, screenW, screenH);
+            if (showMenu) {
+                draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
+            } else {
+                draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture,
+                        videoMatrix, false);
+            }
+
+            // The bar covers cursorY 1.02 .. 1.16
+            GLES20.glViewport(left, bottom - (int) (screenH * 0.16f),
+                    screenW, (int) (screenH * 0.14f));
+            draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
+
+            int size = Math.max(14, screenW / 36);
+            GLES20.glViewport(left + (int) (cursorX * screenW) - size / 2,
+                    bottom + (int) ((1f - cursorY) * screenH) - size / 2, size, size);
+            draw(dotProgram, 0, 0, matrix, false);
+        }
+    }
+
+    private void draw(int program, int target, int texture, float[] m, boolean flip) {
+        GLES20.glUseProgram(program);
+        if (target != 0) GLES20.glBindTexture(target, texture);
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, m, 0);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "flip"), flip ? 1f : 0f);
+        int p = GLES20.glGetAttribLocation(program, "p");
+        GLES20.glEnableVertexAttribArray(p);
+        GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, quad);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private static void setup(int target, int texture) {
+        GLES20.glBindTexture(target, texture);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+    }
+
+    private static int program(String fragment) {
+        int program = GLES20.glCreateProgram();
+        GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, VERTEX));
+        GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, fragment));
+        GLES20.glLinkProgram(program);
+        return program;
+    }
+
+    private static int shader(int type, String source) {
+        int shader = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(shader, source);
+        GLES20.glCompileShader(shader);
+        return shader;
+    }
+
+    private static FloatBuffer buffer(float[] data) {
+        FloatBuffer b = ByteBuffer.allocateDirect(data.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        b.put(data).position(0);
+        return b;
+    }
+}
