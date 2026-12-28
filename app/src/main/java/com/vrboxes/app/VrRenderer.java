@@ -21,11 +21,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
     static final int WIDTH = 1280;
     static final int HEIGHT = 720;
+    // The menu is taller than the app screen: toolbar, apps and buttons
+    static final int MENU_HEIGHT = 1024;
 
     // Changed from the UI thread
     volatile boolean showMenu = true;
     volatile float cursorX = 0.5f, cursorY = 0.5f;
     volatile Bitmap menu, bar;
+    volatile boolean rain = true;
     // Where the head is pointing, in radians from the centre
     volatile float yaw, pitch;
     // Lens settings
@@ -80,14 +83,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
         // Forest panorama with rain, turning with the head
         sceneProgram = program(
                 "precision highp float; uniform sampler2D s; varying vec2 pos;"
-                + "uniform vec2 head; uniform float time;"
+                + "uniform vec2 head; uniform float time; uniform float rain;"
                 + "void main(){ float u = head.x / 6.2832 + pos.x * 0.111;"
                 + "float v = 0.5 - head.y / 2.4 - pos.y * 0.26;"
                 + "vec3 c = texture2D(s, vec2(u, clamp(v, 0.0, 1.0))).rgb;"
                 + "float column = floor(u * 1400.0);"
                 + "float r = fract(sin(mod(column, 311.0) * 12.9898) * 43758.5453);"
                 + "float drop = fract(v * 5.0 - time * (1.6 + r) + r * 17.0);"
-                + "if (r > 0.72 && drop < 0.09) c += vec3(0.16, 0.19, 0.25) * (drop / 0.09);"
+                + "if (rain > 0.5 && r > 0.72 && drop < 0.09) c += vec3(0.16, 0.19, 0.25) * (drop / 0.09);"
                 + "gl_FragColor = vec4(c, 1.0); }");
         int[] scene = new int[1];
         GLES20.glGenTextures(1, scene, 0);
@@ -175,28 +178,32 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform2f(GLES20.glGetUniformLocation(sceneProgram, "head"), yaw, pitch);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "time"),
                 (System.nanoTime() - started) / 1000000L % 100000L / 1000f);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "rain"), rain ? 1f : 0f);
         draw(sceneProgram, GLES20.GL_TEXTURE_2D, sceneTexture, matrix, false);
 
         // Android bitmaps have premultiplied alpha
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
 
-        GLES20.glViewport(left, bottom, screenW, screenH);
+        int boxBottom = bottom, boxHeight = screenH;
         if (showMenu) {
+            boxHeight = screenW * MENU_HEIGHT / WIDTH;
+            boxBottom = (height - boxHeight) / 2 - (int) (pitch * pixelsPerRadian);
+            GLES20.glViewport(left, boxBottom, screenW, boxHeight);
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
         } else {
+            GLES20.glViewport(left, bottom, screenW, screenH);
             draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture,
                     videoMatrix, false);
+            // The bar covers cursorY 1.02 .. 1.16
+            GLES20.glViewport(left, bottom - (int) (screenH * 0.16f),
+                    screenW, (int) (screenH * 0.14f));
+            draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
         }
-
-        // The bar covers cursorY 1.02 .. 1.16
-        GLES20.glViewport(left, bottom - (int) (screenH * 0.16f),
-                screenW, (int) (screenH * 0.14f));
-        draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
 
         int dot = Math.max(14, screenW / 36);
         GLES20.glViewport(left + (int) (cursorX * screenW) - dot / 2,
-                bottom + (int) ((1f - cursorY) * screenH) - dot / 2, dot, dot);
+                boxBottom + (int) ((1f - cursorY) * boxHeight) - dot / 2, dot, dot);
         draw(dotProgram, 0, 0, matrix, false);
 
         GLES20.glDisable(GLES20.GL_BLEND);

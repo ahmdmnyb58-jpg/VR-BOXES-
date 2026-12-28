@@ -40,7 +40,7 @@ import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
 
-    private static final int COLUMNS = 5, ROWS = 3, PER_PAGE = COLUMNS * ROWS;
+    private static final int PER_PAGE = 9;  // a row of 5 and a row of 4
     // These appear first in the menu
     private static final List<String> FAVOURITES = Arrays.asList(
             "com.google.android.youtube", "com.instagram.android", "com.zhiliaoapp.musically",
@@ -55,7 +55,20 @@ public class MainActivity extends Activity {
     private IVrService service;
     private Surface surface;
     private int page;
-    private boolean lensPage;
+    private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3;
+    private static final int ACCENT = 0xff2ec4a6, PANEL = 0xe61c2030, BUTTON = 0xff2c3246;
+    private int tab = APPS;
+
+    /** A clickable area of the menu, in menu bitmap pixels. */
+    private static class Hit {
+        final android.graphics.RectF area;
+        final Runnable action;
+        Hit(float l, float t, float r, float b, Runnable action) {
+            area = new android.graphics.RectF(l, t, r, b);
+            this.action = action;
+        }
+    }
+    private final List<Hit> hits = new ArrayList<>();
 
     private boolean headTracking;
     private SensorManager sensors;
@@ -122,6 +135,7 @@ public class MainActivity extends Activity {
             lens[i] = getPreferences(MODE_PRIVATE).getInt(KEYS[i], DEFAULTS[i]);
         }
         applyLens();
+        renderer.rain = getPreferences(MODE_PRIVATE).getBoolean("rain", true);
         headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
@@ -252,28 +266,163 @@ public class MainActivity extends Activity {
         return info.loadLabel(getPackageManager()).toString();
     }
 
+    private Paint paint(int colour) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(colour);
+        return p;
+    }
+
+    private void label(Canvas canvas, String text, float x, float y, float size) {
+        Paint p = paint(Color.WHITE);
+        p.setTextSize(size);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setShadowLayer(5, 0, 2, Color.BLACK);
+        canvas.drawText(text, x, y, p);
+    }
+
+    private void button(Canvas canvas, String text, float l, float t, float r, float b,
+                        boolean selected, Runnable action) {
+        float round = (b - t) / 2;
+        canvas.drawRoundRect(l, t, r, b, round, round, paint(selected ? ACCENT : BUTTON));
+        label(canvas, text, (l + r) / 2, (t + b) / 2 + 13, 36);
+        hits.add(new Hit(l, t, r, b, action));
+    }
+
     private void drawMenu() {
-        Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.HEIGHT,
+        Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.MENU_HEIGHT,
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
-        text.setColor(Color.WHITE);
-        text.setTextSize(30);
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setShadowLayer(6, 0, 2, Color.BLACK);
+        hits.clear();
+        drawToolbar(canvas);
+        if (tab == APPS) drawApps(canvas);
+        else drawPanel(canvas);
 
-        int cellW = VrRenderer.WIDTH / COLUMNS, cellH = VrRenderer.HEIGHT / ROWS;
-        for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < apps.size(); i++) {
-            ResolveInfo info = apps.get(page * PER_PAGE + i);
-            int cx = (i % COLUMNS) * cellW + cellW / 2;
-            int top = (i / COLUMNS) * cellH;
-            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), cx, top + 105, 68);
-            String name = label(info);
-            if (name.length() > 14) name = name.substring(0, 13) + "…";
-            canvas.drawText(name, cx, top + 212, text);
-        }
+        button(canvas, "خروج", 180, 900, 420, 990, false, this::finish);
+        button(canvas, "−", 450, 900, 540, 990, false, () -> zoom(-5));
+        button(canvas, "+", 570, 900, 660, 990, false, () -> zoom(5));
+        button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::recentre);
         renderer.menu = bitmap;
-        drawBar();
+    }
+
+    private void drawToolbar(Canvas canvas) {
+        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(PANEL));
+        // Right to left: apps, place, control, lens
+        int[] tabs = {APPS, PLACE, CONTROL, LENS};
+        for (int i = 0; i < tabs.length; i++) {
+            int id = tabs[i];
+            float cx = 1010 - i * 170;
+            if (tab == id) canvas.drawCircle(cx, 90, 50, paint(ACCENT));
+            drawSymbol(canvas, id, cx, 90);
+            hits.add(new Hit(cx - 75, 30, cx + 75, 150, () -> {
+                tab = id;
+                drawMenu();
+            }));
+        }
+        int level = getSystemService(android.os.BatteryManager.class)
+                .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        label(canvas, level + "%", 280, 104, 38);
+    }
+
+    private void drawSymbol(Canvas canvas, int id, float x, float y) {
+        Paint p = paint(Color.WHITE);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(6);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        if (id == APPS) {
+            for (int i = 0; i < 4; i++) {
+                float l = x - 24 + (i % 2) * 28, top = y - 24 + (i / 2) * 28;
+                canvas.drawRoundRect(l, top, l + 20, top + 20, 5, 5, p);
+            }
+        } else if (id == PLACE) {  // tree
+            canvas.drawLine(x, y - 26, x - 20, y + 10, p);
+            canvas.drawLine(x, y - 26, x + 20, y + 10, p);
+            canvas.drawLine(x - 20, y + 10, x + 20, y + 10, p);
+            canvas.drawLine(x, y + 10, x, y + 26, p);
+        } else if (id == CONTROL) {  // target
+            canvas.drawCircle(x, y, 24, p);
+            canvas.drawCircle(x, y, 7, p);
+        } else {  // two lenses
+            canvas.drawCircle(x - 18, y + 4, 14, p);
+            canvas.drawCircle(x + 18, y + 4, 14, p);
+            canvas.drawLine(x - 5, y, x + 5, y, p);
+        }
+    }
+
+    private void drawApps(Canvas canvas) {
+        int first = page * PER_PAGE;
+        for (int i = 0; i < PER_PAGE && first + i < apps.size(); i++) {
+            ResolveInfo info = apps.get(first + i);
+            boolean top = i < 5;
+            // First app is on the right
+            float cx = top ? 640 + (2 - i) * 180 : 640 + (1.5f - (i - 5)) * 180;
+            float cy = top ? 330 : 560;
+            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), (int) cx, (int) cy, 68);
+            String name = label(info);
+            if (name.length() > 13) name = name.substring(0, 12) + "…";
+            label(canvas, name, cx, cy + 112, 30);
+            hits.add(new Hit(cx - 85, cy - 80, cx + 85, cy + 130, () -> open(info)));
+        }
+        int pages = Math.max(1, (apps.size() + PER_PAGE - 1) / PER_PAGE);
+        button(canvas, ">", 1165, 400, 1255, 490, false, () -> turnPage(-1));
+        button(canvas, "<", 25, 400, 115, 490, false, () -> turnPage(1));
+        if (pages <= 15) {
+            for (int i = 0; i < pages; i++) {
+                canvas.drawCircle(640 + ((pages - 1) / 2f - i) * 34, 760, 9,
+                        paint(i == page ? ACCENT : 0x80ffffff));
+            }
+        } else {
+            label(canvas, (page + 1) + " / " + pages, 640, 772, 34);
+        }
+    }
+
+    private void drawPanel(Canvas canvas) {
+        canvas.drawRoundRect(160, 190, 1120, 860, 50, 50, paint(PANEL));
+        if (tab == PLACE) {
+            label(canvas, "المكان: غابة ليلية", 640, 290, 46);
+            button(canvas, renderer.rain ? "المطر: شغال" : "المطر: طافي",
+                    380, 360, 900, 460, renderer.rain, () -> {
+                        renderer.rain = !renderer.rain;
+                        getPreferences(MODE_PRIVATE).edit()
+                                .putBoolean("rain", renderer.rain).apply();
+                        drawMenu();
+                    });
+        } else if (tab == CONTROL) {
+            String state = rotationSensor == null ? "غير متوفرة"
+                    : headTracking ? "شغالة" : "طافية";
+            button(canvas, "حركة الرأس: " + state, 340, 260, 940, 370, headTracking, () -> {
+                headTracking = !headTracking;
+                getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
+                recentre();
+                drawMenu();
+            });
+            label(canvas, "ضغطة مطوّلة: الشاشة تجي كدامك", 640, 480, 38);
+            label(canvas, "زر A للاختيار، وزر B للرجوع", 640, 550, 38);
+            label(canvas, "اسحب على الشاشة لتحريك المؤشر", 640, 620, 38);
+        } else {
+            for (int i = 0; i < NAMES.length; i++) {
+                int row = i, top = 220 + i * 125;
+                int step = i == 1 || i == 3 ? 5 : 2;
+                button(canvas, "−", 200, top, 300, top + 90, false, () -> change(row, -step));
+                button(canvas, "+", 980, top, 1080, top + 90, false, () -> change(row, step));
+                label(canvas, NAMES[i] + ": " + lens[i], 640, top + 60, 40);
+            }
+            button(canvas, "إعادة للأصل", 440, 740, 840, 830, false, () -> {
+                System.arraycopy(DEFAULTS, 0, lens, 0, lens.length);
+                saveLens();
+                drawMenu();
+            });
+        }
+    }
+
+    private void change(int row, int amount) {
+        lens[row] = Math.max(MIN[row], Math.min(MAX[row], lens[row] + amount));
+        saveLens();
+        drawMenu();
+    }
+
+    private void zoom(int amount) {
+        change(1, amount);
     }
 
     private void drawRoundIcon(Canvas canvas, Drawable icon, int cx, int cy, int radius) {
@@ -305,52 +454,36 @@ public class MainActivity extends Activity {
         canvas.drawCircle(cx, cy, radius, paint);
     }
 
+    /** The strip under a running app. */
+    private static final String[] BAR = {"رجوع", "−", "+", "رتّب أمامي", "القائمة"};
+
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(Color.argb(225, 40, 44, 58));
-        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint);
-        paint.setColor(Color.WHITE);
-        paint.setTextSize(52);
-        paint.setTextAlign(Paint.Align.CENTER);
-        String[] buttons = barButtons();
-        float w = 1280f / buttons.length;
-        paint.setTextSize(46);
-        for (int i = 0; i < buttons.length; i++) {
-            canvas.drawText(buttons[i], w * i + w / 2, 78, paint);
-            if (i > 0) canvas.drawRect(w * i - 2, 15, w * i + 2, 105, paint);
-        }
+        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(PANEL));
+        for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], 128 + i * 256, 76, 42);
         renderer.bar = bitmap;
     }
 
-    private String[] barButtons() {
-        if (lensPage) return new String[]{"إعادة للأصل", "توسيط", "تم"};
-        if (renderer.showMenu) return new String[]{"التالية", "توسيط", "الإعدادات", "السابقة"};
-        return new String[]{"رجوع", "توسيط", "القائمة"};
-    }
-
     private void clickBar(float x) {
-        String[] buttons = barButtons();
-        switch (buttons[Math.min(buttons.length - 1, (int) (x * buttons.length))]) {
-            case "التالية": turnPage(1); break;
-            case "السابقة": turnPage(-1); break;
-            case "توسيط": recentre(); break;
-            case "الإعدادات": drawLensPage(); break;
-            case "رجوع": send(IVrService::back); break;
-            case "القائمة":
-            case "تم": showMenu(true); break;
-            default:
-                System.arraycopy(DEFAULTS, 0, lens, 0, lens.length);
-                saveLens();
+        switch (Math.min(4, (int) (x * 5))) {
+            case 0: send(IVrService::back); break;
+            case 1: zoom(-5); break;
+            case 2: zoom(5); break;
+            case 3: recentre(); break;
+            default: showMenu(true);
         }
     }
 
     private void showMenu(boolean show) {
-        lensPage = false;
         renderer.showMenu = show;
-        if (show) drawMenu();
-        else drawBar();
+        renderer.cursorY = Math.min(1f, renderer.cursorY);
+        if (show) {
+            tab = APPS;
+            drawMenu();
+        } else {
+            drawBar();
+        }
     }
 
     private void applyLens() {
@@ -365,51 +498,6 @@ public class MainActivity extends Activity {
         for (int i = 0; i < lens.length; i++) editor.putInt(KEYS[i], lens[i]);
         editor.apply();
         applyLens();
-        drawLensPage();
-    }
-
-    private void drawLensPage() {
-        lensPage = true;
-        Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.HEIGHT,
-                Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.argb(215, 22, 24, 32));
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setTextAlign(Paint.Align.CENTER);
-        paint.setColor(Color.WHITE);
-        paint.setTextSize(48);
-        canvas.drawText("حركة الرأس: " + (rotationSensor == null ? "غير متوفرة"
-                : headTracking ? "شغالة" : "طافية"), 640, 4 * 144 + 90, paint);
-        for (int i = 0; i < NAMES.length; i++) {
-            int top = i * 144;
-            paint.setColor(Color.rgb(50, 56, 76));
-            canvas.drawRoundRect(40, top + 12, 280, top + 132, 30, 30, paint);
-            canvas.drawRoundRect(1000, top + 12, 1240, top + 132, 30, 30, paint);
-            paint.setColor(Color.WHITE);
-            paint.setTextSize(80);
-            canvas.drawText("−", 160, top + 100, paint);
-            canvas.drawText("+", 1120, top + 100, paint);
-            paint.setTextSize(48);
-            canvas.drawText(NAMES[i] + ": " + lens[i], 640, top + 90, paint);
-        }
-        renderer.menu = bitmap;
-        drawBar();
-    }
-
-    private void clickLensPage(float x, float y) {
-        int row = Math.min(4, (int) (y * 5));
-        if (row == 4) {
-            headTracking = !headTracking;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
-            recentre();
-            drawLensPage();
-            return;
-        }
-        int step = x < 0.3f ? -1 : x > 0.7f ? 1 : 0;
-        if (step == 0) return;
-        int amount = row == 3 || row == 1 ? 5 : 2;
-        lens[row] = Math.max(MIN[row], Math.min(MAX[row], lens[row] + step * amount));
-        saveLens();
     }
 
     private void turnPage(int step) {
@@ -466,19 +554,18 @@ public class MainActivity extends Activity {
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
 
+        if (renderer.showMenu) {
+            float px = x * VrRenderer.WIDTH, py = y * VrRenderer.MENU_HEIGHT;
+            for (Hit hit : new ArrayList<>(hits)) {
+                if (hit.area.contains(px, py)) {
+                    hit.action.run();
+                    break;
+                }
+            }
+            return;
+        }
         if (y > 1f) {
             clickBar(x);
-            return;
-        }
-        if (lensPage) {
-            clickLensPage(x, y);
-            return;
-        }
-        if (renderer.showMenu) {
-            int index = page * PER_PAGE
-                    + Math.min(ROWS - 1, (int) (y * ROWS)) * COLUMNS
-                    + Math.min(COLUMNS - 1, (int) (x * COLUMNS));
-            if (index < apps.size()) open(apps.get(index));
             return;
         }
         int x1 = (int) (pressX * VrRenderer.WIDTH);
@@ -504,14 +591,14 @@ public class MainActivity extends Activity {
     }
 
     private void back() {
-        if (lensPage) showMenu(true);
-        else if (renderer.showMenu) finish();
-        else send(IVrService::back);
+        if (!renderer.showMenu) send(IVrService::back);
+        else if (tab != APPS) showMenu(true);
+        else finish();
     }
 
     private void move(float dx, float dy) {
         renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX + dx));
-        renderer.cursorY = Math.max(0f, Math.min(1.15f, renderer.cursorY + dy));
+        renderer.cursorY = Math.max(0f, Math.min(renderer.showMenu ? 1f : 1.15f, renderer.cursorY + dy));
     }
 
     private void message(String text) {
