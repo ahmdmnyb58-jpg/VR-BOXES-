@@ -160,7 +160,6 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         view.onResume();
-        recentre();
         if (rotationSensor != null) {
             sensors.registerListener(headListener, rotationSensor,
                     SensorManager.SENSOR_DELAY_GAME);
@@ -213,8 +212,8 @@ public class MainActivity extends Activity {
                 }
             }
             boolean flipped = getDisplay().getRotation() == Surface.ROTATION_270;
-            float right = flipped ? forward[1] : -forward[1];
-            float up = flipped ? -forward[0] : forward[0];
+            float right = flipped ? -forward[1] : forward[1];
+            float up = flipped ? forward[0] : -forward[0];
             renderer.yaw = (float) Math.atan2(right, -forward[2]);
             renderer.pitch = (float) Math.atan2(up, -forward[2]);
         }
@@ -416,13 +415,25 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Holding still brings the screen in front of the current head direction. */
+    private final Runnable longPress = () -> {
+        if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < 0.02) {
+            pressed = false;
+            recentre();
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+    };
+
     private void press() {
         pressed = true;
         pressX = renderer.cursorX;
         pressY = renderer.cursorY;
+        handler.removeCallbacks(longPress);
+        handler.postDelayed(longPress, 600);
     }
 
     private void release() {
+        handler.removeCallbacks(longPress);
         if (!pressed) return;
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
@@ -530,7 +541,10 @@ public class MainActivity extends Activity {
             case MotionEvent.ACTION_UP:
                 // A drag only moves the cursor; a tap clicks
                 if (touchTravel < 20) release();
-                else pressed = false;
+                else {
+                    pressed = false;
+                    handler.removeCallbacks(longPress);
+                }
                 break;
             default:
                 break;
