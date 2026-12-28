@@ -41,6 +41,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private Bitmap uploadedMenu, uploadedBar;
     private int width, height;
     private int lensProgram, frameBuffer, frameTexture;
+    private int sceneProgram, sceneTexture;
+    private final long started = System.nanoTime();
 
     VrRenderer(Consumer<Surface> onSurface) {
         this.onSurface = onSurface;
@@ -74,6 +76,26 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 + "vec2 src = c * (1.0 + k * dot(a, a)) / size;"
                 + "if (abs(src.x) > 1.0 || abs(src.y) > 1.0) gl_FragColor = vec4(0.0,0.0,0.0,1.0);"
                 + "else gl_FragColor = texture2D(s, src * 0.5 + 0.5); }");
+
+        // Forest panorama with rain, turning with the head
+        sceneProgram = program(
+                "precision highp float; uniform sampler2D s; varying vec2 pos;"
+                + "uniform vec2 head; uniform float time;"
+                + "void main(){ float u = head.x / 6.2832 + pos.x * 0.111;"
+                + "float v = 0.5 - head.y / 2.4 - pos.y * 0.26;"
+                + "vec3 c = texture2D(s, vec2(u, clamp(v, 0.0, 1.0))).rgb;"
+                + "float column = floor(u * 1400.0);"
+                + "float r = fract(sin(mod(column, 311.0) * 12.9898) * 43758.5453);"
+                + "float drop = fract(v * 5.0 - time * (1.6 + r) + r * 17.0);"
+                + "if (r > 0.72 && drop < 0.09) c += vec3(0.16, 0.19, 0.25) * (drop / 0.09);"
+                + "gl_FragColor = vec4(c, 1.0); }");
+        int[] scene = new int[1];
+        GLES20.glGenTextures(1, scene, 0);
+        sceneTexture = scene[0];
+        setup(GLES20.GL_TEXTURE_2D, sceneTexture);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                GLES20.GL_REPEAT);
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, Scenery.forest(), 0);
 
         int[] ids = new int[3];
         GLES20.glGenTextures(3, ids, 0);
@@ -148,6 +170,17 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int left = (eye - screenW) / 2 - (int) (yaw * pixelsPerRadian);
         int bottom = (height - screenH) / 2 + screenH / 12 - (int) (pitch * pixelsPerRadian);
 
+        GLES20.glViewport(0, 0, eye, height);
+        GLES20.glUseProgram(sceneProgram);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(sceneProgram, "head"), yaw, pitch);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "time"),
+                (System.nanoTime() - started) / 1000000L % 100000L / 1000f);
+        draw(sceneProgram, GLES20.GL_TEXTURE_2D, sceneTexture, matrix, false);
+
+        // Android bitmaps have premultiplied alpha
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+
         GLES20.glViewport(left, bottom, screenW, screenH);
         if (showMenu) {
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
@@ -166,6 +199,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 bottom + (int) ((1f - cursorY) * screenH) - dot / 2, dot, dot);
         draw(dotProgram, 0, 0, matrix, false);
 
+        GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         GLES20.glViewport(0, 0, width, height);
         GLES20.glClearColor(0f, 0f, 0f, 1f);

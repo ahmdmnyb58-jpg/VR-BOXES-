@@ -256,20 +256,18 @@ public class MainActivity extends Activity {
         Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.HEIGHT,
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.rgb(18, 22, 34));
         Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         text.setColor(Color.WHITE);
         text.setTextSize(30);
         text.setTextAlign(Paint.Align.CENTER);
+        text.setShadowLayer(6, 0, 2, Color.BLACK);
 
         int cellW = VrRenderer.WIDTH / COLUMNS, cellH = VrRenderer.HEIGHT / ROWS;
         for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < apps.size(); i++) {
             ResolveInfo info = apps.get(page * PER_PAGE + i);
             int cx = (i % COLUMNS) * cellW + cellW / 2;
             int top = (i / COLUMNS) * cellH;
-            Drawable icon = info.loadIcon(getPackageManager());
-            icon.setBounds(cx - 65, top + 40, cx + 65, top + 170);
-            icon.draw(canvas);
+            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), cx, top + 105, 68);
             String name = label(info);
             if (name.length() > 14) name = name.substring(0, 13) + "…";
             canvas.drawText(name, cx, top + 212, text);
@@ -278,11 +276,41 @@ public class MainActivity extends Activity {
         drawBar();
     }
 
+    private void drawRoundIcon(Canvas canvas, Drawable icon, int cx, int cy, int radius) {
+        int size = radius * 2;
+        Bitmap square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas inner = new Canvas(square);
+        inner.drawColor(Color.WHITE);
+        if (icon instanceof android.graphics.drawable.AdaptiveIconDrawable) {
+            android.graphics.drawable.AdaptiveIconDrawable layers =
+                    (android.graphics.drawable.AdaptiveIconDrawable) icon;
+            int extra = size / 4;  // adaptive layers have a hidden border
+            for (Drawable layer : new Drawable[]{layers.getBackground(), layers.getForeground()}) {
+                if (layer == null) continue;
+                layer.setBounds(-extra, -extra, size + extra, size + extra);
+                layer.draw(inner);
+            }
+        } else {
+            int margin = size / 10;
+            icon.setBounds(margin, margin, size - margin, size - margin);
+            icon.draw(inner);
+        }
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        android.graphics.BitmapShader shader = new android.graphics.BitmapShader(square,
+                android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+        android.graphics.Matrix move = new android.graphics.Matrix();
+        move.setTranslate(cx - radius, cy - radius);
+        shader.setLocalMatrix(move);
+        paint.setShader(shader);
+        canvas.drawCircle(cx, cy, radius, paint);
+    }
+
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.rgb(40, 44, 58));
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.argb(225, 40, 44, 58));
+        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint);
         paint.setColor(Color.WHITE);
         paint.setTextSize(52);
         paint.setTextAlign(Paint.Align.CENTER);
@@ -345,7 +373,7 @@ public class MainActivity extends Activity {
         Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.HEIGHT,
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawColor(Color.rgb(18, 22, 34));
+        canvas.drawColor(Color.argb(215, 22, 24, 32));
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setColor(Color.WHITE);
