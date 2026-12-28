@@ -51,6 +51,16 @@ public class MainActivity extends Activity {
     private IVrService service;
     private Surface surface;
     private int page;
+    private boolean lensPage;
+
+    // Lens settings, in the order shown on screen
+    private static final String[] NAMES = {"المسافة بين العينين", "حجم الصورة",
+            "ارتفاع الصورة", "انحناء العدسة"};
+    private static final String[] KEYS = {"separation", "size", "lift", "distortion"};
+    private static final int[] DEFAULTS = {0, 100, 0, 20};
+    private static final int[] MIN = {-30, 50, -30, 0};
+    private static final int[] MAX = {30, 150, 30, 60};
+    private final int[] lens = new int[4];
 
     private boolean pressed;
     private float pressX, pressY;
@@ -59,7 +69,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(1);
+            .daemon(false).processNameSuffix("vr").version(2);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -99,6 +109,10 @@ public class MainActivity extends Activity {
         view.setFocusableInTouchMode(true);
         setContentView(view);
 
+        for (int i = 0; i < lens.length; i++) {
+            lens[i] = getPreferences(MODE_PRIVATE).getInt(KEYS[i], DEFAULTS[i]);
+        }
+        applyLens();
         loadApps();
         drawMenu();
 
@@ -221,15 +235,86 @@ public class MainActivity extends Activity {
         paint.setColor(Color.WHITE);
         paint.setTextSize(52);
         paint.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText(renderer.showMenu ? "الصفحة التالية" : "رجوع", 320, 78, paint);
-        canvas.drawText(renderer.showMenu ? "الصفحة السابقة" : "القائمة", 960, 78, paint);
-        canvas.drawRect(638, 15, 642, 105, paint);
+        if (lensPage) {
+            canvas.drawText("إعادة للأصل", 320, 78, paint);
+            canvas.drawText("تم", 960, 78, paint);
+            canvas.drawRect(638, 15, 642, 105, paint);
+        } else if (renderer.showMenu) {
+            canvas.drawText("التالية", 213, 78, paint);
+            canvas.drawText("العدسة", 640, 78, paint);
+            canvas.drawText("السابقة", 1067, 78, paint);
+            canvas.drawRect(425, 15, 429, 105, paint);
+            canvas.drawRect(851, 15, 855, 105, paint);
+        } else {
+            canvas.drawText("رجوع", 320, 78, paint);
+            canvas.drawText("القائمة", 960, 78, paint);
+            canvas.drawRect(638, 15, 642, 105, paint);
+        }
         renderer.bar = bitmap;
     }
 
     private void showMenu(boolean show) {
+        lensPage = false;
         renderer.showMenu = show;
+        if (show) drawMenu();
+        else drawBar();
+    }
+
+    private void applyLens() {
+        renderer.separation = lens[0] / 100f;
+        renderer.size = lens[1] / 100f;
+        renderer.lift = lens[2] / 100f;
+        renderer.distortion = lens[3] / 100f;
+    }
+
+    private void saveLens() {
+        android.content.SharedPreferences.Editor editor = getPreferences(MODE_PRIVATE).edit();
+        for (int i = 0; i < lens.length; i++) editor.putInt(KEYS[i], lens[i]);
+        editor.apply();
+        applyLens();
+        drawLensPage();
+    }
+
+    private void drawLensPage() {
+        lensPage = true;
+        Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.HEIGHT,
+                Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(Color.rgb(18, 22, 34));
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTextAlign(Paint.Align.CENTER);
+        for (int i = 0; i < NAMES.length; i++) {
+            int top = i * 180;
+            paint.setColor(Color.rgb(50, 56, 76));
+            canvas.drawRoundRect(40, top + 30, 280, top + 150, 30, 30, paint);
+            canvas.drawRoundRect(1000, top + 30, 1240, top + 150, 30, 30, paint);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(80);
+            canvas.drawText("−", 160, top + 118, paint);
+            canvas.drawText("+", 1120, top + 118, paint);
+            paint.setTextSize(48);
+            canvas.drawText(NAMES[i] + ": " + lens[i], 640, top + 108, paint);
+        }
+        renderer.menu = bitmap;
         drawBar();
+    }
+
+    private void clickLensPage(float x, float y) {
+        if (y > 1f) {
+            if (x < 0.5f) {
+                System.arraycopy(DEFAULTS, 0, lens, 0, lens.length);
+                saveLens();
+            } else {
+                showMenu(true);
+            }
+            return;
+        }
+        int row = Math.min(3, (int) (y * 4));
+        int step = x < 0.3f ? -1 : x > 0.7f ? 1 : 0;
+        if (step == 0) return;
+        int amount = row == 3 || row == 1 ? 5 : 2;
+        lens[row] = Math.max(MIN[row], Math.min(MAX[row], lens[row] + step * amount));
+        saveLens();
     }
 
     private void turnPage(int step) {
@@ -274,11 +359,20 @@ public class MainActivity extends Activity {
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
 
+        if (lensPage) {
+            clickLensPage(x, y);
+            return;
+        }
         if (y > 1f) {
-            boolean leftHalf = x < 0.5f;
-            if (renderer.showMenu) turnPage(leftHalf ? 1 : -1);
-            else if (leftHalf) send(IVrService::back);
-            else showMenu(true);
+            if (renderer.showMenu) {
+                if (x < 0.333f) turnPage(1);
+                else if (x > 0.667f) turnPage(-1);
+                else drawLensPage();
+            } else if (x < 0.5f) {
+                send(IVrService::back);
+            } else {
+                showMenu(true);
+            }
             return;
         }
         if (renderer.showMenu) {
@@ -311,7 +405,8 @@ public class MainActivity extends Activity {
     }
 
     private void back() {
-        if (renderer.showMenu) finish();
+        if (lensPage) showMenu(true);
+        else if (renderer.showMenu) finish();
         else send(IVrService::back);
     }
 
