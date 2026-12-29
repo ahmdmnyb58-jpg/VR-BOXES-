@@ -10,5 +10,5 @@ interface IVrService {
     String launch(String component) = 2;
     void tap(int x, int y) = 3;
     void swipe(int x1, int y1, int x2, int y2, int durationMs) = 4;
-    void back() = 5;
+    String back() = 5;
 }

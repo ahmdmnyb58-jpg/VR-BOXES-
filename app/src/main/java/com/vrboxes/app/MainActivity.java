@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
     private IVrService service;
     private Surface surface;
     private int page;
-    private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3;
+    private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4;
     private static final int ACCENT = 0xff2ec4a6, PANEL = 0xe61c2030, BUTTON = 0xff2c3246;
     private int tab = APPS;
 
@@ -69,11 +69,13 @@ public class MainActivity extends Activity {
         }
     }
     private final List<Hit> hits = new ArrayList<>();
+    private int curve, brightness;
 
     private boolean headTracking;
     private SensorManager sensors;
     private Sensor rotationSensor;
-    private float[] centre;
+    private float yawNow, pitchNow, yawCentre, pitchCentre;
+    private boolean needCentre = true;
 
     // Lens settings, in the order shown on screen
     private static final String[] NAMES = {"المسافة بين العينين", "حجم الصورة",
@@ -91,7 +93,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(2);
+            .daemon(false).processNameSuffix("vr").version(3);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -136,6 +138,10 @@ public class MainActivity extends Activity {
         }
         applyLens();
         renderer.rain = getPreferences(MODE_PRIVATE).getBoolean("rain", true);
+        curve = getPreferences(MODE_PRIVATE).getInt("curve", 0);
+        brightness = getPreferences(MODE_PRIVATE).getInt("brightness", 0);
+        applyCurve();
+        applyBrightness();
         headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
@@ -216,20 +222,18 @@ public class MainActivity extends Activity {
             if (!headTracking) return;
             float[] now = new float[9];
             SensorManager.getRotationMatrixFromVector(now, event.values);
-            if (centre == null) centre = now;
-
-            // Viewing direction (back of the phone) seen from the centre position
-            float[] forward = new float[3];
-            for (int i = 0; i < 3; i++) {
-                for (int world = 0; world < 3; world++) {
-                    forward[i] -= centre[world * 3 + i] * now[world * 3 + 2];
-                }
+            // Direction out of the back of the phone, in world axes (z is up)
+            float x = -now[2], y = -now[5], z = -now[8];
+            yawNow = (float) Math.atan2(x, y);
+            pitchNow = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
+            if (needCentre) {
+                yawCentre = yawNow;
+                pitchCentre = pitchNow;
+                needCentre = false;
             }
-            boolean flipped = getDisplay().getRotation() == Surface.ROTATION_270;
-            float right = flipped ? -forward[1] : forward[1];
-            float up = flipped ? forward[0] : -forward[0];
-            renderer.yaw = (float) Math.atan2(right, -forward[2]);
-            renderer.pitch = (float) Math.atan2(up, -forward[2]);
+            float turn = yawNow - yawCentre;
+            renderer.yaw = (float) Math.atan2(Math.sin(turn), Math.cos(turn));
+            renderer.pitch = pitchNow - pitchCentre;
         }
 
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
@@ -238,7 +242,7 @@ public class MainActivity extends Activity {
 
     /** The current head direction becomes the middle of the screen. */
     private void recentre() {
-        centre = null;
+        needCentre = true;
         renderer.yaw = 0;
         renderer.pitch = 0;
     }
@@ -297,7 +301,8 @@ public class MainActivity extends Activity {
         if (tab == APPS) drawApps(canvas);
         else drawPanel(canvas);
 
-        button(canvas, "خروج", 180, 900, 420, 990, false, this::finish);
+        button(canvas, tab == APPS ? "خروج" : "رجوع", 180, 900, 420, 990, false,
+                tab == APPS ? this::finish : () -> showMenu(true));
         button(canvas, "−", 450, 900, 540, 990, false, () -> zoom(-5));
         button(canvas, "+", 570, 900, 660, 990, false, () -> zoom(5));
         button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::recentre);
@@ -306,11 +311,11 @@ public class MainActivity extends Activity {
 
     private void drawToolbar(Canvas canvas) {
         canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(PANEL));
-        // Right to left: apps, place, control, lens
-        int[] tabs = {APPS, PLACE, CONTROL, LENS};
+        // Right to left: apps, place, control, screen, lens
+        int[] tabs = {APPS, PLACE, CONTROL, SCREEN, LENS};
         for (int i = 0; i < tabs.length; i++) {
             int id = tabs[i];
-            float cx = 1010 - i * 170;
+            float cx = 1010 - i * 150;
             if (tab == id) canvas.drawCircle(cx, 90, 50, paint(ACCENT));
             drawSymbol(canvas, id, cx, 90);
             hits.add(new Hit(cx - 75, 30, cx + 75, 150, () -> {
@@ -342,11 +347,83 @@ public class MainActivity extends Activity {
         } else if (id == CONTROL) {  // target
             canvas.drawCircle(x, y, 24, p);
             canvas.drawCircle(x, y, 7, p);
+        } else if (id == SCREEN) {
+            android.graphics.Path shape = curvedShape(x, y, 28, 20, 8);
+            canvas.drawPath(shape, p);
         } else {  // two lenses
             canvas.drawCircle(x - 18, y + 4, 14, p);
             canvas.drawCircle(x + 18, y + 4, 14, p);
             canvas.drawLine(x - 5, y, x + 5, y, p);
         }
+    }
+
+    private android.graphics.Path curvedShape(float x, float y, float w, float h, float dip) {
+        android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(x - w, y - h);
+        path.quadTo(x, y - h + dip * 2, x + w, y - h);
+        path.lineTo(x + w, y + h);
+        path.quadTo(x, y + h - dip * 2, x - w, y + h);
+        path.close();
+        return path;
+    }
+
+    private void drawScreenPanel(Canvas canvas) {
+        String[] names = {"مسطّحة", "انحناء خفيف", "انحناء كبير", "تلقائي"};
+        float[] dips = {0, 5, 10, 7};
+        for (int i = 0; i < names.length; i++) {
+            int choice = i;
+            float right = 1090 - i * 228, left = right - 210;
+            boolean selected = curve == i;
+            canvas.drawRoundRect(left, 220, right, 420, 34, 34,
+                    paint(selected ? 0xfff0f0f0 : BUTTON));
+            Paint line = paint(selected ? Color.BLACK : Color.WHITE);
+            line.setStyle(Paint.Style.STROKE);
+            line.setStrokeWidth(6);
+            line.setStrokeJoin(Paint.Join.ROUND);
+            float cx = (left + right) / 2;
+            canvas.drawPath(curvedShape(cx, 295, 36, 26, dips[i]), line);
+            if (i == 3) {  // small plus for automatic
+                canvas.drawLine(cx + 46, 260, cx + 66, 260, line);
+                canvas.drawLine(cx + 56, 250, cx + 56, 270, line);
+            }
+            Paint name = paint(selected ? Color.BLACK : Color.WHITE);
+            name.setTextSize(32);
+            name.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(names[i], cx, 390, name);
+            hits.add(new Hit(left, 220, right, 420, () -> {
+                curve = choice;
+                getPreferences(MODE_PRIVATE).edit().putInt("curve", curve).apply();
+                applyCurve();
+                drawMenu();
+            }));
+        }
+        String[] about = {"شاشة عادية مستوية", "انحناء بسيط من الجوانب",
+                "تلتف حولك مثل شاشة السينما", "مسطّحة بالقائمة، ومنحنية بالتطبيقات"};
+        label(canvas, about[curve], 640, 490, 34);
+
+        label(canvas, "السطوع: " + (brightness == 0 ? "تلقائي" : brightness + "%"), 640, 640, 42);
+        button(canvas, "−", 200, 580, 300, 670, false, () -> brighten(-10));
+        button(canvas, "+", 980, 580, 1080, 670, false, () -> brighten(10));
+    }
+
+    private void applyCurve() {
+        float[] menu = {0f, 0.07f, 0.16f, 0f};
+        float[] app = {0f, 0.07f, 0.16f, 0.12f};
+        renderer.menuCurve = menu[curve];
+        renderer.appCurve = app[curve];
+    }
+
+    private void brighten(int step) {
+        brightness = Math.max(10, Math.min(100, (brightness == 0 ? 50 : brightness) + step));
+        getPreferences(MODE_PRIVATE).edit().putInt("brightness", brightness).apply();
+        applyBrightness();
+        drawMenu();
+    }
+
+    private void applyBrightness() {
+        WindowManager.LayoutParams window = getWindow().getAttributes();
+        window.screenBrightness = brightness == 0 ? -1f : brightness / 100f;
+        getWindow().setAttributes(window);
     }
 
     private void drawApps(Canvas canvas) {
@@ -378,7 +455,9 @@ public class MainActivity extends Activity {
 
     private void drawPanel(Canvas canvas) {
         canvas.drawRoundRect(160, 190, 1120, 860, 50, 50, paint(PANEL));
-        if (tab == PLACE) {
+        if (tab == SCREEN) {
+            drawScreenPanel(canvas);
+        } else if (tab == PLACE) {
             label(canvas, "المكان: غابة ليلية", 640, 290, 46);
             button(canvas, renderer.rain ? "المطر: شغال" : "المطر: طافي",
                     380, 360, 900, 460, renderer.rain, () -> {
@@ -467,7 +546,7 @@ public class MainActivity extends Activity {
 
     private void clickBar(float x) {
         switch (Math.min(4, (int) (x * 5))) {
-            case 0: send(IVrService::back); break;
+            case 0: appBack(); break;
             case 1: zoom(-5); break;
             case 2: zoom(5); break;
             case 3: recentre(); break;
@@ -590,8 +669,17 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Back inside the app; returns to the menu once the app has closed. */
+    private void appBack() {
+        send(s -> {
+            String result = s.back();
+            if (result.equals("empty")) runOnUiThread(() -> showMenu(true));
+            else if (!result.isEmpty()) message(result);
+        });
+    }
+
     private void back() {
-        if (!renderer.showMenu) send(IVrService::back);
+        if (!renderer.showMenu) appBack();
         else if (tab != APPS) showMenu(true);
         else finish();
     }

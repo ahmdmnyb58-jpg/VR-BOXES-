@@ -92,8 +92,22 @@ public class VrService extends IVrService.Stub {
     }
 
     @Override
-    public void back() {
-        if (displayId >= 0) run("input -d " + displayId + " keyevent 4");
+    public String back() {
+        if (displayId < 0) return "no display";
+        String error = run("input -d " + displayId + " keyevent 4").trim();
+        if (!error.isEmpty()) return error;
+        try {
+            Thread.sleep(600);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        // Is anything still open on our display?
+        String dump = run("dumpsys activity activities");
+        int start = dump.indexOf("Display #" + displayId + " ");
+        if (start < 0) return "";
+        int end = dump.indexOf("Display #", start + 1);
+        String section = dump.substring(start, end < 0 ? dump.length() : end);
+        return section.contains("Hist ") ? "" : "empty";
     }
 
     @Override

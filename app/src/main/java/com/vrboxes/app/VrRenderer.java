@@ -36,7 +36,22 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
     private final Consumer<Surface> onSurface;
     private final float[] matrix = new float[16];
-    private final FloatBuffer quad = buffer(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
+    private static final int COLUMNS = 32;
+    private final FloatBuffer quad = buffer(columns());
+    // 0 = flat; larger values make the sides of the screen come forward
+    volatile float menuCurve, appCurve;
+
+    private static float[] columns() {
+        float[] points = new float[(COLUMNS + 1) * 4];
+        for (int i = 0; i <= COLUMNS; i++) {
+            float x = -1f + 2f * i / COLUMNS;
+            points[i * 4] = x;
+            points[i * 4 + 1] = -1;
+            points[i * 4 + 2] = x;
+            points[i * 4 + 3] = 1;
+        }
+        return points;
+    }
 
     private SurfaceTexture surfaceTexture;
     private int videoTexture, menuTexture, barTexture;
@@ -52,10 +67,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
     }
 
     private static final String VERTEX =
-            "attribute vec2 p; uniform mat4 m; uniform float flip; varying vec2 uv; varying vec2 pos;"
+            "attribute vec2 p; uniform mat4 m; uniform float flip; uniform float curve; varying vec2 uv; varying vec2 pos;"
             + "void main(){ pos = p; vec2 t = p * 0.5 + 0.5;"
             + "if (flip > 0.5) t.y = 1.0 - t.y;"
-            + "uv = (m * vec4(t, 0.0, 1.0)).xy; gl_Position = vec4(p, 0.0, 1.0); }";
+            + "uv = (m * vec4(t, 0.0, 1.0)).xy; gl_Position = vec4(p.x, p.y * (1.0 + curve * p.x * p.x) / (1.0 + curve), 0.0, 1.0); }";
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
@@ -190,11 +205,15 @@ class VrRenderer implements GLSurfaceView.Renderer {
             boxHeight = screenW * MENU_HEIGHT / WIDTH;
             boxBottom = (height - boxHeight) / 2 - (int) (pitch * pixelsPerRadian);
             GLES20.glViewport(left, boxBottom, screenW, boxHeight);
+            bend = menuCurve;
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
+            bend = 0;
         } else {
             GLES20.glViewport(left, bottom, screenW, screenH);
+            bend = appCurve;
             draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture,
                     videoMatrix, false);
+            bend = 0;
             // The bar covers cursorY 1.02 .. 1.16
             GLES20.glViewport(left, bottom - (int) (screenH * 0.16f),
                     screenW, (int) (screenH * 0.14f));
@@ -203,7 +222,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
         int dot = Math.max(14, screenW / 36);
         GLES20.glViewport(left + (int) (cursorX * screenW) - dot / 2,
-                boxBottom + (int) ((1f - cursorY) * boxHeight) - dot / 2, dot, dot);
+                boxBottom + (int) ((bentY() + 1f) / 2f * boxHeight) - dot / 2, dot, dot);
         draw(dotProgram, 0, 0, matrix, false);
 
         GLES20.glDisable(GLES20.GL_BLEND);
@@ -224,6 +243,15 @@ class VrRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    private float bend;
+
+    private float bentY() {
+        float x = cursorX * 2f - 1f, y = 1f - cursorY * 2f;
+        if (cursorY > 1f) return y;  // the bar below is flat
+        float c = showMenu ? menuCurve : appCurve;
+        return y * (1f + c * x * x) / (1f + c);
+    }
+
     private void draw(int program, int target, int texture, float[] m, boolean flip) {
         GLES20.glUseProgram(program);
         if (target != 0) GLES20.glBindTexture(target, texture);
@@ -232,7 +260,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int p = GLES20.glGetAttribLocation(program, "p");
         GLES20.glEnableVertexAttribArray(p);
         GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, quad);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "curve"), bend);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, (COLUMNS + 1) * 2);
     }
 
     private static void setup(int target, int texture) {
