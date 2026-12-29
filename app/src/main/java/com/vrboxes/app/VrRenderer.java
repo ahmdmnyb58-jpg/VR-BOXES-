@@ -67,6 +67,26 @@ class VrRenderer implements GLSurfaceView.Renderer {
     final float[] high = {1f, 1f, 1f};
     volatile boolean resizing;
     volatile boolean game;  // the controller belongs to the game
+    private float seenX, seenY;
+    private volatile long movedAt;
+
+    /** Brings the cursor back, for a click that did not move it. */
+    void poke() {
+        movedAt = android.os.SystemClock.uptimeMillis();
+    }
+
+    /** 1 while the cursor moves, fading to nothing when it rests. */
+    private float cursorAlpha() {
+        // the head is never perfectly still, so it needs a bigger step
+        float step = gaze ? 0.012f : 0.002f;
+        if (Math.abs(cursorX - seenX) > step || Math.abs(cursorY - seenY) > step) {
+            seenX = cursorX;
+            seenY = cursorY;
+            poke();
+        }
+        long rest = android.os.SystemClock.uptimeMillis() - movedAt;
+        return Math.max(0f, Math.min(1f, (2400 - rest) / 500f));
+    }
     private int handleProgram;
     // Distances around a window, as parts of the normal window size
     static final float MARGIN = 0.07f, BAR_TOP = 0.07f, BAR_HEIGHT = 0.24f;
@@ -145,16 +165,21 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 "precision mediump float; uniform sampler2D s; varying vec2 uv;"
                 + "void main(){ gl_FragColor = texture2D(s, uv); }");
         dotProgram = program(
-                "precision mediump float; varying vec2 pos;"
+                "precision mediump float; uniform float alpha; varying vec2 pos;"
                 + "void main(){ float d = length(pos); if (d > 1.0) discard;"
-                + "gl_FragColor = d > 0.65 ? vec4(0.0,0.0,0.0,1.0) : vec4(1.0); }");
+                + "float soft = 1.0 - smoothstep(0.85, 1.0, d);"
+                + "vec4 c = d > 0.62 ? vec4(0.0, 0.0, 0.0, 0.35) : vec4(0.9, 0.9, 0.9, 0.9);"
+                + "gl_FragColor = c * soft * alpha; }");
 
         // A rounded line, for the resize handles
         handleProgram = program(
                 "precision mediump float; uniform vec2 box; uniform float alpha; varying vec2 pos;"
                 + "void main(){ float r = min(box.x, box.y) * 0.5;"
                 + "vec2 q = abs(pos) * box * 0.5 - (box * 0.5 - r);"
-                + "float a = alpha * (1.0 - smoothstep(r - 1.0, r, length(max(q, 0.0))));"
+                + "float d = length(max(q, 0.0)) - r;"
+                + "float inside = 1.0 - smoothstep(-1.0, 0.0, d);"
+                + "float rim = smoothstep(-2.5, -1.0, d);"
+                + "float a = alpha * inside * mix(0.42, 0.85, rim);"
                 + "gl_FragColor = vec4(a, a, a, a); }");
 
         // Bends the picture the opposite way to the headset lens
@@ -388,16 +413,21 @@ class VrRenderer implements GLSurfaceView.Renderer {
         }
 
         if (cursor) {
-            int dot = Math.max(14, screenW / 36);
+            int dot = Math.max(10, screenW / 62);
             // Handles appear when the cursor is on an edge of the window
             boolean outside = cursorX < 0f || cursorX > 1f || cursorY < 0f
                     || (cursorY > 1f && cursorY < 1f + BAR_TOP / high[current]);
             if (!showMenu && (resizing || outside)) {
                 drawHandles(boxLeft, boxBottom, boxWidth, boxHeight, screenW);
             }
-            viewport(boxLeft + (int) (cursorX * boxWidth) - dot / 2,
-                    boxBottom + (int) ((bentY() + 1f) / 2f * boxHeight) - dot / 2, dot, dot);
-            draw(dotProgram, 0, 0, matrix, false);
+            float alpha = resizing ? 1f : cursorAlpha();
+            if (alpha > 0f) {
+                viewport(boxLeft + (int) (cursorX * boxWidth) - dot / 2,
+                        boxBottom + (int) ((bentY() + 1f) / 2f * boxHeight) - dot / 2, dot, dot);
+                GLES20.glUseProgram(dotProgram);
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(dotProgram, "alpha"), alpha);
+                draw(dotProgram, 0, 0, matrix, false);
+            }
         }
         GLES20.glDisable(GLES20.GL_BLEND);
     }
@@ -407,13 +437,13 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glUseProgram(handleProgram);
         GLES20.glUniform2f(GLES20.glGetUniformLocation(handleProgram, "box"), w, h);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(handleProgram, "alpha"),
-                resizing ? 1f : 0.85f);
+                resizing ? 1.15f : 0.85f);
         draw(handleProgram, 0, 0, matrix, false);
     }
 
     /** Corner brackets and side bars just outside the window. */
     private void drawHandles(int left, int bottom, int w, int h, int screenW) {
-        int t = Math.max(6, screenW / 100), length = screenW / 13;
+        int t = Math.max(8, screenW / 85), length = screenW / 13;
         int x0 = left - 2 * t, x1 = left + w + t, y0 = bottom - 2 * t, y1 = bottom + h + t;
         // corners
         line(x0, y0, length, t);

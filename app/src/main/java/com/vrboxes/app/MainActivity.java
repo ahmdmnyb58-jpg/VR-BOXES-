@@ -77,6 +77,8 @@ public class MainActivity extends Activity {
     private float grabX, grabY, startWide, startHigh;
     // Typing
     private String typed = "";
+    private final Ambience ambience = new Ambience();
+    private int ambienceLevel;
     private volatile boolean gameMode;
     private boolean resumed;
     private float rightStick;
@@ -236,6 +238,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        ambience.start();
         if (rotationSensor != null) {
             sensors.registerListener(headListener, rotationSensor,
                     SensorManager.SENSOR_DELAY_GAME);
@@ -244,6 +247,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         sensors.unregisterListener(headListener);
+        ambience.stop();
         super.onStop();
     }
 
@@ -370,6 +374,7 @@ public class MainActivity extends Activity {
 
     private void refreshWindows() {
         for (int i = 0; i < slots.length; i++) renderer.open[i] = slots[i] != null;
+        ambience.duck = !order.isEmpty();
     }
 
     private void startMoving() {
@@ -449,6 +454,21 @@ public class MainActivity extends Activity {
         hits.add(new Hit(l, t, r, b, action));
     }
 
+    /** A see-through panel with a light edge, like glass. */
+    private void glass(Canvas canvas, float l, float t, float r, float b, float round) {
+        canvas.drawRoundRect(l, t, r, b, round, round,
+                paint((panelColour & 0x00ffffff) | 0x8c000000));
+        Paint shine = paint(Color.WHITE);
+        shine.setShader(new android.graphics.LinearGradient(0, t, 0, b,
+                new int[]{0x30ffffff, 0x08ffffff, 0x14ffffff}, new float[]{0f, 0.5f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(l, t, r, b, round, round, shine);
+        Paint edge = paint(0x66ffffff);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeWidth(2);
+        canvas.drawRoundRect(l + 1, t + 1, r - 1, b - 1, round, round, edge);
+    }
+
     private void drawMenu() {
         Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.MENU_HEIGHT,
                 Bitmap.Config.ARGB_8888);
@@ -473,7 +493,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawToolbar(Canvas canvas) {
-        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(panelColour));
+        glass(canvas, 190, 30, 1090, 150, 60);
         // Right to left: apps, place, control, settings, screen, lens
         int[] tabs = {APPS, PLACE, CONTROL, SETTINGS, SCREEN, LENS};
         for (int i = 0; i < tabs.length; i++) {
@@ -572,6 +592,7 @@ public class MainActivity extends Activity {
             renderer.effect = (Integer) p[2];
             renderer.tint = new float[]{(Float) p[3], (Float) p[4], (Float) p[5]};
             renderer.place = name;
+            ambience.scene = name;
         }
     }
 
@@ -1095,7 +1116,7 @@ public class MainActivity extends Activity {
         boolean light = theme == 1 || (theme == 2 && !night);
         ink = light ? 0xff10141c : Color.WHITE;
         muted = light ? 0xff8a909e : 0xff7d8499;
-        panelColour = light ? 0xf2f4f5f8 : 0xe61c2030;
+        panelColour = light ? 0xd9f4f5f8 : 0xc41c2030;
         buttonColour = light ? 0xffdfe2e9 : 0xff2c3246;
     }
 
@@ -1140,6 +1161,9 @@ public class MainActivity extends Activity {
                     + audio.getStreamMaxVolume(stream));
             button(canvas, "−", 340, 500, 560, 620, false, () -> volume(-1));
             button(canvas, "+", 720, 500, 940, 620, false, () -> volume(1));
+            label(canvas, "صوت البيئة: " + ambienceLevel + "%", 640, 700, 36);
+            button(canvas, "−", 340, 735, 560, 830, false, () -> ambient(-10));
+            button(canvas, "+", 720, 735, 940, 830, false, () -> ambient(10));
         } else if (tab == HEAT) {
             title = "الحرارة والبطارية";
             Intent battery = registerReceiver(null,
@@ -1179,6 +1203,13 @@ public class MainActivity extends Activity {
         for (int i = 0; i < lines.size(); i++) label(canvas, lines.get(i), 640, 370 + i * 75, 36);
     }
 
+    private void ambient(int step) {
+        ambienceLevel = Math.max(0, Math.min(100, ambienceLevel + step));
+        ambience.volume = ambienceLevel / 100f;
+        getPreferences(MODE_PRIVATE).edit().putInt("ambience", ambienceLevel).apply();
+        drawMenu();
+    }
+
     private void volume(int step) {
         getSystemService(android.media.AudioManager.class).adjustStreamVolume(
                 android.media.AudioManager.STREAM_MUSIC, step, 0);
@@ -1203,6 +1234,8 @@ public class MainActivity extends Activity {
         dwell = saved.getInt("dwell", 15);
         mouseSpeed = saved.getInt("mouse", 70);
         padSpeed = saved.getInt("pad", 80);
+        ambienceLevel = saved.getInt("ambience", 50);
+        ambience.volume = ambienceLevel / 100f;
         applyLens();
         applyCurve();
         applyBrightness();
@@ -1309,13 +1342,13 @@ public class MainActivity extends Activity {
         Bitmap bitmap = Bitmap.createBitmap(1280, 173, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         if (moving >= 0 || gameMode) {
-            canvas.drawRoundRect(100, 0, 1180, 104, 52, 52, paint(panelColour));
+            glass(canvas, 100, 0, 1180, 104, 52);
             label(canvas, gameMode ? "وضع اللعب: للرجوع زر الوسط أو Select + Start"
                     : "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 66, 36);
             renderer.bar = bitmap;
             return;
         }
-        canvas.drawRoundRect(70, 0, 1210, 104, 52, 52, paint(panelColour));
+        glass(canvas, 70, 0, 1210, 104, 52);
         Paint p = outline(ink);
         // Left to right: bottom, down, up, top, game, rotate, settings, keyboard,
         // voice, search, back
@@ -1364,12 +1397,12 @@ public class MainActivity extends Activity {
                     canvas.drawLine(x + 10, y, x - 8, y + 18, p);
             }
         }
-        canvas.drawCircle(430, 143, 20, paint(0xcc1c2030));
+        glass(canvas, 410, 123, 450, 163, 20);
         Paint cross = outline(Color.WHITE);
         cross.setStrokeWidth(4);
         canvas.drawLine(423, 136, 437, 150, cross);
         canvas.drawLine(437, 136, 423, 150, cross);
-        canvas.drawRoundRect(500, 135, 850, 151, 8, 8, paint(Color.WHITE));
+        canvas.drawRoundRect(500, 137, 850, 149, 6, 6, paint(0xa6ffffff));
         renderer.bar = bitmap;
     }
 
@@ -1625,6 +1658,7 @@ public class MainActivity extends Activity {
     };
 
     private void press() {
+        renderer.poke();
         // A click also puts down a window that is being moved or resized
         if (moving >= 0 || renderer.resizing) {
             stopMoving();
