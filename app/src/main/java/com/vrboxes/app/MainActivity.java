@@ -77,6 +77,15 @@ public class MainActivity extends Activity {
     private float grabX, grabY, startWide, startHigh;
     // Typing
     private String typed = "";
+    private volatile boolean gameMode;
+    private boolean resumed;
+    private float rightStick;
+    private long lastScroll;
+    private String lastInput = "ماكو شي لحد هسه";
+    // These open upright unless chosen otherwise
+    private static final List<String> UPRIGHT = Arrays.asList(
+            "com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.instagram.android",
+            "com.facebook.katana", "com.facebook.lite", "com.snapchat.android");
     private int typingSlot, language;
     private android.speech.SpeechRecognizer recognizer;
 
@@ -135,7 +144,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(5);
+            .daemon(false).processNameSuffix("vr").version(6);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -215,6 +224,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         view.onResume();
         WindowInsetsController insets = getWindow().getInsetsController();
         if (insets != null) {
@@ -238,6 +248,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
         view.onPause();
         super.onPause();
     }
@@ -256,8 +267,18 @@ public class MainActivity extends Activity {
         if (focus) {
             view.requestFocus();
             view.requestPointerCapture();
+        } else {
+            // An app that just started tends to take the controller with it
+            handler.removeCallbacks(reclaim);
+            handler.postDelayed(reclaim, 400);
         }
     }
+
+    private final Runnable reclaim = () -> {
+        if (resumed && !gameMode && !order.isEmpty() && !hasWindowFocus() && service != null) {
+            send(s -> { });
+        }
+    };
 
     // ---------- Head tracking ----------
 
@@ -367,6 +388,7 @@ public class MainActivity extends Activity {
     }
 
     private void closeWindow(int slot) {
+        leaveGame();
         stopMoving();
         renderer.resizing = false;
         slots[slot] = null;
@@ -1145,6 +1167,7 @@ public class MainActivity extends Activity {
             lines.add("سرعة الشاشة: " + Math.round(
                     getWindowManager().getDefaultDisplay().getRefreshRate()) + " Hz");
             lines.add("الجيروسكوب: " + (rotationSensor == null ? "غير متوفر" : "متوفر"));
+            lines.add("آخر زر وصل: " + lastInput);
             try {
                 lines.add("VR Boxes " + getPackageManager()
                         .getPackageInfo(getPackageName(), 0).versionName);
@@ -1200,7 +1223,7 @@ public class MainActivity extends Activity {
 
     /** With head pointing, looking at one spot for a while clicks it. */
     private void dwellStep() {
-        if (!renderer.gaze || !renderer.aimed || dwell == 0 || pressed || moving >= 0) {
+        if (!renderer.gaze || !renderer.aimed || dwell == 0 || pressed || moving >= 0 || gameMode) {
             if (!renderer.aimed) anchorX = -1;
             return;
         }
@@ -1285,17 +1308,19 @@ public class MainActivity extends Activity {
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 173, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        if (moving >= 0) {
-            canvas.drawRoundRect(140, 0, 1140, 104, 52, 52, paint(panelColour));
-            label(canvas, "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 66, 36);
+        if (moving >= 0 || gameMode) {
+            canvas.drawRoundRect(100, 0, 1180, 104, 52, 52, paint(panelColour));
+            label(canvas, gameMode ? "وضع اللعب: للرجوع زر الوسط أو Select + Start"
+                    : "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 66, 36);
             renderer.bar = bitmap;
             return;
         }
-        canvas.drawRoundRect(170, 0, 1110, 104, 52, 52, paint(panelColour));
+        canvas.drawRoundRect(70, 0, 1210, 104, 52, 52, paint(panelColour));
         Paint p = outline(ink);
-        // Left to right: bottom, down, up, top, settings, keyboard, voice, search, back
-        for (int i = 0; i < 9; i++) {
-            float x = 240 + i * 100, y = 52;
+        // Left to right: bottom, down, up, top, game, rotate, settings, keyboard,
+        // voice, search, back
+        for (int i = 0; i < 11; i++) {
+            float x = 140 + i * 100, y = 52;
             switch (i) {
                 case 0:
                 case 1:
@@ -1310,19 +1335,27 @@ public class MainActivity extends Activity {
                     if (i == 3) canvas.drawLine(x - 18, y - 22, x + 18, y - 22, p);
                     break;
                 case 4:
+                    gamepadIcon(canvas, x, y, p);
+                    break;
+                case 5:  // turning phone
+                    canvas.drawRoundRect(x - 13, y - 20, x + 13, y + 20, 6, 6, p);
+                    canvas.drawArc(x - 30, y - 30, x + 30, y + 30, -50, 70, false, p);
+                    canvas.drawArc(x - 30, y - 30, x + 30, y + 30, 130, 70, false, p);
+                    break;
+                case 6:
                     drawSymbol(canvas, SETTINGS, x, y, ink);
                     break;
-                case 5:
+                case 7:
                     canvas.drawRoundRect(x - 28, y - 18, x + 28, y + 18, 8, 8, p);
                     canvas.drawLine(x - 14, y + 7, x + 14, y + 7, p);
                     for (int k = -1; k <= 1; k++) canvas.drawPoint(x + k * 14, y - 6, p);
                     break;
-                case 6:
+                case 8:
                     canvas.drawRoundRect(x - 10, y - 26, x + 10, y + 6, 10, 10, p);
                     canvas.drawArc(x - 20, y - 18, x + 20, y + 16, 0, 180, false, p);
                     canvas.drawLine(x, y + 16, x, y + 28, p);
                     break;
-                case 7:
+                case 9:
                     canvas.drawCircle(x - 4, y - 4, 18, p);
                     canvas.drawLine(x + 9, y + 9, x + 24, y + 24, p);
                     break;
@@ -1348,19 +1381,21 @@ public class MainActivity extends Activity {
             else if (px > 480 && px < 880) startMoving();
             return;
         }
-        if (px < 190 || px >= 1090) return;
-        switch ((int) ((px - 190) / 100)) {
+        if (px < 90 || px >= 1190) return;
+        switch ((int) ((px - 90) / 100)) {
             case 0: scroll(true, 6); break;
             case 1: scroll(true, 1); break;
             case 2: scroll(false, 1); break;
             case 3: scroll(false, 6); break;
-            case 4:
+            case 4: enterGame(); break;
+            case 5: rotate(); break;
+            case 6:
                 showMenu(true);
                 show(SETTINGS, 0);
                 break;
-            case 5: showKeyboard(); break;
-            case 6: listen(); break;
-            case 7:
+            case 7: showKeyboard(); break;
+            case 8: listen(); break;
+            case 9:
                 int slot = renderer.active;
                 send(s -> s.key(slot, KeyEvent.KEYCODE_SEARCH));
                 showKeyboard();
@@ -1377,6 +1412,73 @@ public class MainActivity extends Activity {
         send(s -> {
             for (int i = 0; i < times; i++) s.swipe(slot, x, from, x, to, times == 1 ? 350 : 80);
         });
+    }
+
+    /** Screen size of a window in pixels, and how it looks in the room. */
+    private void setShape(int slot, int w, int h) {
+        boolean upright = h > w;
+        slotWidth[slot] = w;
+        slotHeight[slot] = h;
+        // An upright window is laid out like a phone, a wide one like a tablet
+        slotDpi[slot] = upright ? w * 4 / 9 : w / 6;
+        renderer.high[slot] = upright ? 1.45f : 1f;
+        renderer.wide[slot] = upright ? 1.45f * 81 / 256 : 1f;
+        renderer.setBufferSize(slot, w, h);
+    }
+
+    private void rotate() {
+        int slot = renderer.active;
+        if (slots[slot] == null) return;
+        boolean upright = slotHeight[slot] <= slotWidth[slot];
+        int longer = Math.max(slotWidth[slot], slotHeight[slot]);
+        int shorter = longer * 9 / 16;
+        int w = upright ? shorter : longer, h = upright ? longer : shorter;
+        setShape(slot, w, h);
+        getPreferences(MODE_PRIVATE).edit().putBoolean("upright_" + slots[slot], upright).apply();
+        int dpi = slotDpi[slot];
+        send(s -> s.resize(slot, w, h, dpi));
+    }
+
+    // ---------- Games ----------
+
+    /** The controller goes to the game only, until the middle button or Select+Start. */
+    private void enterGame() {
+        int slot = renderer.active;
+        if (slots[slot] == null) return;
+        gameMode = true;
+        renderer.game = true;
+        stickX = stickY = rightStick = 0;
+        view.releasePointerCapture();
+        drawBar();
+        send(s -> {
+            s.watch(true);
+            s.tap(slot, 1, 1);  // moves the controller to that window
+        });
+        handler.postDelayed(gameWatch, 1000);
+    }
+
+    private final Runnable gameWatch = new Runnable() {
+        @Override public void run() {
+            IVrService s = service;
+            if (!gameMode || s == null) return;
+            worker.execute(() -> {
+                try {
+                    if (s.exitRequested()) runOnUiThread(() -> leaveGame());
+                } catch (Exception e) {
+                    message(e.toString());
+                }
+            });
+            handler.postDelayed(this, 400);
+        }
+    };
+
+    private void leaveGame() {
+        if (!gameMode) return;
+        gameMode = false;
+        renderer.game = false;
+        handler.removeCallbacks(gameWatch);
+        drawBar();
+        send(s -> s.watch(false));  // and send() takes the controller back
     }
 
     // ---------- Resizing ----------
@@ -1400,7 +1502,7 @@ public class MainActivity extends Activity {
     }
 
     private static float limit(float size) {
-        return Math.max(0.5f, Math.min(1.8f, size));
+        return Math.max(0.3f, Math.min(1.8f, size));
     }
 
     private void resizeStep() {
@@ -1410,7 +1512,7 @@ public class MainActivity extends Activity {
         float newWide = wide, newHigh = high;
         if (resizeX && resizeY) {  // corner: bigger or smaller, same shape
             float k = (Math.abs(x) / grabX + Math.abs(y) / grabY) / 2;
-            k = Math.max(k, Math.max(0.5f / wide, 0.5f / high));
+            k = Math.max(k, Math.max(0.3f / wide, 0.3f / high));
             k = Math.min(k, Math.min(1.8f / wide, 1.8f / high));
             newWide = wide * k;
             newHigh = high * k;
@@ -1454,6 +1556,7 @@ public class MainActivity extends Activity {
         renderer.showMenu = show;
         renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX));
         renderer.cursorY = Math.max(0f, Math.min(1f, renderer.cursorY));
+        if (show) leaveGame();
         stopMoving();
         endResize();
         anchorX = -1;
@@ -1505,8 +1608,7 @@ public class MainActivity extends Activity {
             try {
                 action.run(s);
                 Thread.sleep(150);
-                startActivity(new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                if (!gameMode) s.focus();
             } catch (Exception e) {
                 message(e.toString());
             }
@@ -1609,23 +1711,27 @@ public class MainActivity extends Activity {
         showMenu(false);
         bringHere(slot);
         Surface target = surfaces[slot];
+        boolean upright = getPreferences(MODE_PRIVATE)
+                .getBoolean("upright_" + pkg, UPRIGHT.contains(pkg));
         // Sharper windows have more pixels and the same layout
         int[][] sizes = {{960, 540}, {1280, 720}, {1920, 1080}};
-        int w = sizes[clarity][0], h = sizes[clarity][1];
-        slotWidth[slot] = w;
-        slotHeight[slot] = h;
-        slotDpi[slot] = w / 6;
-        renderer.wide[slot] = renderer.high[slot] = 1f;
-        renderer.setBufferSize(slot, w, h);
+        int w = sizes[clarity][upright ? 1 : 0], h = sizes[clarity][upright ? 0 : 1];
+        setShape(slot, w, h);
+        int dpi = slotDpi[slot];
         send(s -> {
             if (replace) s.close(slot);
-            String output = s.createDisplay(slot, target, w, h, w / 6);
+            String output = s.createDisplay(slot, target, w, h, dpi);
             if (output.isEmpty()) output = s.launch(slot, component);
             else output = "Error " + output;
             if (output.contains("Error") || output.contains("Exception")) {
                 message(output.length() > 200 ? output.substring(0, 200) : output);
             }
         });
+        for (int later : new int[]{2000, 5000}) {
+            handler.postDelayed(() -> {
+                if (!gameMode && slots[slot] != null) send(s -> { });
+            }, later);
+        }
     }
 
     /** Back inside the window being looked at; an emptied window is removed. */
@@ -1675,13 +1781,25 @@ public class MainActivity extends Activity {
                 move(stickX * 0.012f * padSpeed / 80, stickY * 0.018f * padSpeed / 80);
             }
             if (renderer.resizing && renderer.gaze) resizeStep();
+            if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
             handler.postDelayed(this, 16);
         }
     };
 
+    private void wheel(boolean down) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastScroll < 450 || renderer.showMenu || slots[renderer.active] == null) return;
+        lastScroll = now;
+        scroll(down, 1);
+    }
+
     private boolean mouse(MotionEvent event) {
-        if (!devicesOn) return true;
+        if (!devicesOn || gameMode) return true;
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            wheel(event.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0);
+            return true;
+        }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
             move(event.getX() / 900f * mouseSpeed / 70, event.getY() / 500f * mouseSpeed / 70);
         }
@@ -1696,15 +1814,20 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) && !view.hasPointerCapture()) {
+            view.requestPointerCapture();
+        }
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
-            if (!devicesOn) {
-                stickX = stickY = 0;
+            if (!devicesOn || gameMode) {
+                stickX = stickY = rightStick = 0;
                 return true;
             }
             float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             stickX = hatX != 0 ? hatX : event.getAxisValue(MotionEvent.AXIS_X);
             stickY = hatY != 0 ? hatY : event.getAxisValue(MotionEvent.AXIS_Y);
+            rightStick = event.getAxisValue(MotionEvent.AXIS_RZ);
+            if (Math.abs(stickX) > 0.5f || Math.abs(stickY) > 0.5f) lastInput = "عصا التحكم";
             return true;
         }
         return super.dispatchGenericMotionEvent(event);
@@ -1712,6 +1835,10 @@ public class MainActivity extends Activity {
 
     /** The phone screen works as a touchpad, for testing without a controller. */
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (gameMode) {  // touching the phone also ends a game
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) leaveGame();
+            return true;
+        }
         if (!touchOn) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -1745,6 +1872,8 @@ public class MainActivity extends Activity {
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean first = down && event.getRepeatCount() == 0;
         int code = event.getKeyCode();
+        if (first) lastInput = KeyEvent.keyCodeToString(code).replace("KEYCODE_", "");
+        if (gameMode) return true;
         if (!devicesOn && code != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
         switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_BUTTON_A:

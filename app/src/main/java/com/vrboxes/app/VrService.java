@@ -58,6 +58,10 @@ public class VrService extends IVrService.Stub {
             DisplayManager manager = constructor.newInstance(context);
             displays[slot] = manager.createVirtualDisplay("vr-boxes-" + slot,
                     width, height, dpi, surface, flags);
+            // The window keeps the shape we give it, whatever the app asks for
+            int made = displays[slot].getDisplay().getDisplayId();
+            run("wm set-ignore-orientation-request -d " + made + " true");
+            run("wm fixed-to-user-rotation -d " + made + " enabled");
 
             if (oldResizable == null) {
                 oldResizable = run("settings get global force_resizable_activities").trim();
@@ -100,6 +104,51 @@ public class VrService extends IVrService.Stub {
         }
     }
 
+    /** Gives the controller back to the VR app on the phone's own screen. */
+    @Override
+    public void focus() {
+        run("am start --display 0 --activity-reorder-to-front"
+                + " -n com.vrboxes.app/.MainActivity");
+    }
+
+    private Process watcher;
+    private volatile boolean exit;
+
+    /** While a game has the controller, listens for the buttons that leave it. */
+    @Override
+    public synchronized void watch(boolean on) {
+        if (watcher != null) watcher.destroy();
+        watcher = null;
+        exit = false;
+        if (!on) return;
+        try {
+            Process process = Runtime.getRuntime().exec(new String[]{"getevent", "-lq"});
+            watcher = process;
+            new Thread(() -> {
+                boolean select = false, start = false;
+                try (java.io.BufferedReader lines = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(process.getInputStream()))) {
+                    String line;
+                    while ((line = lines.readLine()) != null) {
+                        boolean down = line.trim().endsWith("DOWN");
+                        if (line.contains("BTN_SELECT")) select = down;
+                        if (line.contains("BTN_START")) start = down;
+                        if ((select && start) || (down && line.contains("BTN_MODE"))) exit = true;
+                    }
+                } catch (java.io.IOException ignored) {
+                    // the watcher was stopped
+                }
+            }).start();
+        } catch (java.io.IOException ignored) {
+            // without it the phone screen still leaves game mode
+        }
+    }
+
+    @Override
+    public boolean exitRequested() {
+        return exit;
+    }
+
     @Override
     public void key(int slot, int code) {
         if (id(slot) >= 0) run("input -d " + id(slot) + " keyevent " + code);
@@ -140,6 +189,7 @@ public class VrService extends IVrService.Stub {
 
     @Override
     public synchronized void destroy() {
+        watch(false);
         for (VirtualDisplay d : displays) {
             if (d != null) d.release();
         }

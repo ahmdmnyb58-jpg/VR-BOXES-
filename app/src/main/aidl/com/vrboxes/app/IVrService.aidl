@@ -14,4 +14,7 @@ interface IVrService {
     void close(int slot) = 6;
     void key(int slot, int code) = 7;
     void resize(int slot, int width, int height, int dpi) = 8;
+    void focus() = 9;
+    void watch(boolean on) = 10;
+    boolean exitRequested() = 11;
 }

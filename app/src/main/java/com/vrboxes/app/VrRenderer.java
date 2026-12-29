@@ -66,6 +66,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
     final float[] wide = {1f, 1f, 1f};
     final float[] high = {1f, 1f, 1f};
     volatile boolean resizing;
+    volatile boolean game;  // the controller belongs to the game
+    private int handleProgram;
     // Distances around a window, as parts of the normal window size
     static final float MARGIN = 0.07f, BAR_TOP = 0.07f, BAR_HEIGHT = 0.24f;
     private String drawnPlace;
@@ -146,6 +148,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 "precision mediump float; varying vec2 pos;"
                 + "void main(){ float d = length(pos); if (d > 1.0) discard;"
                 + "gl_FragColor = d > 0.65 ? vec4(0.0,0.0,0.0,1.0) : vec4(1.0); }");
+
+        // A rounded line, for the resize handles
+        handleProgram = program(
+                "precision mediump float; uniform vec2 box; uniform float alpha; varying vec2 pos;"
+                + "void main(){ float r = min(box.x, box.y) * 0.5;"
+                + "vec2 q = abs(pos) * box * 0.5 - (box * 0.5 - r);"
+                + "float a = alpha * (1.0 - smoothstep(r - 1.0, r, length(max(q, 0.0))));"
+                + "gl_FragColor = vec4(a, a, a, a); }");
 
         // Bends the picture the opposite way to the headset lens
         lensProgram = program(
@@ -347,7 +357,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
         int boxLeft = activeLeft, boxBottom = activeBottom;
         int boxWidth = activeWidth, boxHeight = activeHeight;
-        boolean cursor = open[current];
+        boolean cursor = open[current] && !(game && !showMenu);
         if (showMenu) {
             boxWidth = screenW;
             boxHeight = screenW * MENU_HEIGHT / WIDTH;
@@ -359,7 +369,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
             bend = 0;
             cursor = true;
-        } else if (cursor) {
+        } else if (open[current]) {
             viewport(activeMiddle - screenW / 2,
                     activeBottom - (int) (screenH * (BAR_TOP + BAR_HEIGHT)),
                     screenW, (int) (screenH * BAR_HEIGHT));
@@ -383,20 +393,42 @@ class VrRenderer implements GLSurfaceView.Renderer {
             boolean outside = cursorX < 0f || cursorX > 1f || cursorY < 0f
                     || (cursorY > 1f && cursorY < 1f + BAR_TOP / high[current]);
             if (!showMenu && (resizing || outside)) {
-                for (int gx = 0; gx < 3; gx++) {
-                    for (int gy = 0; gy < 3; gy++) {
-                        if (gx == 1 && gy == 1) continue;
-                        viewport(boxLeft + boxWidth * gx / 2 - dot / 2,
-                                boxBottom + boxHeight * gy / 2 - dot / 2, dot, dot);
-                        draw(dotProgram, 0, 0, matrix, false);
-                    }
-                }
+                drawHandles(boxLeft, boxBottom, boxWidth, boxHeight, screenW);
             }
             viewport(boxLeft + (int) (cursorX * boxWidth) - dot / 2,
                     boxBottom + (int) ((bentY() + 1f) / 2f * boxHeight) - dot / 2, dot, dot);
             draw(dotProgram, 0, 0, matrix, false);
         }
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    private void line(int x, int y, int w, int h) {
+        viewport(x, y, w, h);
+        GLES20.glUseProgram(handleProgram);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(handleProgram, "box"), w, h);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(handleProgram, "alpha"),
+                resizing ? 1f : 0.85f);
+        draw(handleProgram, 0, 0, matrix, false);
+    }
+
+    /** Corner brackets and side bars just outside the window. */
+    private void drawHandles(int left, int bottom, int w, int h, int screenW) {
+        int t = Math.max(6, screenW / 100), length = screenW / 13;
+        int x0 = left - 2 * t, x1 = left + w + t, y0 = bottom - 2 * t, y1 = bottom + h + t;
+        // corners
+        line(x0, y0, length, t);
+        line(x0, y0, t, length);
+        line(x1 + t - length, y0, length, t);
+        line(x1, y0, t, length);
+        line(x0, y1, length, t);
+        line(x0, y1 + t - length, t, length);
+        line(x1 + t - length, y1, length, t);
+        line(x1, y1 + t - length, t, length);
+        // sides
+        line(left + (w - length) / 2, y0, length, t);
+        line(left + (w - length) / 2, y1, length, t);
+        line(x0, bottom + (h - length) / 2, t, length);
+        line(x1, bottom + (h - length) / 2, t, length);
     }
 
     private static float wrap(float radians) {
