@@ -77,7 +77,9 @@ public class MainActivity extends Activity {
     private boolean headTracking;
     private SensorManager sensors;
     private Sensor rotationSensor;
-    private float yawNow, pitchNow, yawCentre, pitchCentre;
+    private float yawNow, yawCentre;
+    private int moving = -1;  // the window being carried by the head
+    private boolean headPointer, touchOn, devicesOn;
     private boolean needCentre = true;
 
     // Lens settings, in the order shown on screen
@@ -147,8 +149,12 @@ public class MainActivity extends Activity {
         applyBrightness();
         renderer.depth = getPreferences(MODE_PRIVATE).getBoolean("depth", true);
         headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
+        headPointer = getPreferences(MODE_PRIVATE).getBoolean("headPointer", false);
+        touchOn = getPreferences(MODE_PRIVATE).getBoolean("touch", true);
+        devicesOn = getPreferences(MODE_PRIVATE).getBoolean("devices", true);
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        applyGaze();
         loadApps();
         drawMenu();
 
@@ -187,10 +193,6 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         view.onResume();
-        if (rotationSensor != null) {
-            sensors.registerListener(headListener, rotationSensor,
-                    SensorManager.SENSOR_DELAY_GAME);
-        }
         WindowInsetsController insets = getWindow().getInsetsController();
         if (insets != null) {
             insets.hide(WindowInsets.Type.systemBars());
@@ -199,8 +201,20 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onPause() {
+    @Override protected void onStart() {
+        super.onStart();
+        if (rotationSensor != null) {
+            sensors.registerListener(headListener, rotationSensor,
+                    SensorManager.SENSOR_DELAY_GAME);
+        }
+    }
+
+    @Override protected void onStop() {
         sensors.unregisterListener(headListener);
+        super.onStop();
+    }
+
+    @Override protected void onPause() {
         view.onPause();
         super.onPause();
     }
@@ -232,15 +246,16 @@ public class MainActivity extends Activity {
             // Direction out of the back of the phone, in world axes (z is up)
             float x = -now[2], y = -now[5], z = -now[8];
             yawNow = (float) Math.atan2(x, y);
-            pitchNow = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
             if (needCentre) {
                 yawCentre = yawNow;
-                pitchCentre = pitchNow;
                 needCentre = false;
             }
-            float turn = yawNow - yawCentre;
-            renderer.yaw = (float) Math.atan2(Math.sin(turn), Math.cos(turn));
-            renderer.pitch = pitchNow - pitchCentre;
+            renderer.yaw = wrap(yawNow - yawCentre);
+            renderer.pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
+            if (moving >= 0) {
+                renderer.angle[moving] = renderer.yaw;
+                renderer.tilt[moving] = renderer.pitch;
+            }
             followGaze();
         }
 
@@ -248,12 +263,8 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** The current head direction becomes the middle of the screen. */
-    private void recentre() {
-        needCentre = true;
-        renderer.yaw = 0;
-        renderer.pitch = 0;
-        followGaze();
+    private static float wrap(float radians) {
+        return (float) Math.atan2(Math.sin(radians), Math.cos(radians));
     }
 
     // ---------- Windows ----------
@@ -261,11 +272,11 @@ public class MainActivity extends Activity {
     /** The window being looked at gets the cursor. */
     private void followGaze() {
         renderer.single = !headTracking || rotationSensor == null;
-        if (renderer.single || pressed || order.isEmpty()) return;
+        if (renderer.single || pressed || moving >= 0 || order.isEmpty()) return;
         float best = Float.MAX_VALUE;
         for (int slot : order) {
-            float turn = renderer.angle[slot] - renderer.yaw;
-            float distance = (float) Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)));
+            float distance = (float) Math.hypot(wrap(renderer.angle[slot] - renderer.yaw),
+                    renderer.tilt[slot] - renderer.pitch);
             if (distance < best) {
                 best = distance;
                 renderer.active = slot;
@@ -273,18 +284,72 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Newest window in front, the one before on the right, the oldest on the left. */
-    private void arrange() {
-        float[] places = {0f, 1.25f, -1.25f};
-        for (int i = 0; i < order.size(); i++) renderer.angle[order.get(i)] = places[i];
+    private void place(int slot, float turn) {
+        renderer.angle[slot] = wrap(renderer.yaw + turn);
+        renderer.tilt[slot] = renderer.pitch;
+    }
+
+    /** Puts a window where you are looking and moves others out of its way. */
+    private void bringHere(int slot) {
+        stopMoving();
+        order.remove(Integer.valueOf(slot));
+        order.add(0, slot);
+        place(slot, 0f);
+        float side = 1.25f;
+        for (int other : order) {
+            if (other == slot) continue;
+            if (Math.abs(wrap(renderer.angle[other] - renderer.yaw)) < 1f) {
+                place(other, side);
+                side = -side;
+            }
+        }
+        refreshWindows();
+        renderer.active = slot;
+    }
+
+    /** Everything comes back in front of you: the window in use in the middle. */
+    private void gather() {
+        renderer.menuYaw = renderer.yaw;
+        renderer.menuPitch = renderer.pitch;
+        if (order.isEmpty()) return;
+        int main = slots[renderer.active] != null ? renderer.active : order.get(0);
+        stopMoving();
+        place(main, 0f);
+        float side = 1.25f;
+        for (int other : order) {
+            if (other == main) continue;
+            place(other, side);
+            side = -side;
+        }
+        renderer.active = main;
+    }
+
+    private void refreshWindows() {
         for (int i = 0; i < slots.length; i++) renderer.open[i] = slots[i] != null;
-        if (!order.isEmpty()) renderer.active = order.get(0);
+    }
+
+    private void startMoving() {
+        if (!headTracking || rotationSensor == null) {
+            message("شغّل الجيروسكوب من تبويب التحكم حتى تحرك الشباك");
+            return;
+        }
+        moving = renderer.active;
+        drawBar();
+    }
+
+    private void stopMoving() {
+        if (moving < 0) return;
+        moving = -1;
+        drawBar();
     }
 
     private void closeWindow(int slot) {
+        stopMoving();
         slots[slot] = null;
         order.remove(Integer.valueOf(slot));
-        arrange();
+        refreshWindows();
+        if (!order.isEmpty()) renderer.active = order.get(0);
+        followGaze();
         send(s -> s.close(slot));
         if (order.isEmpty()) showMenu(true);
     }
@@ -347,7 +412,7 @@ public class MainActivity extends Activity {
                 tab == APPS ? this::finish : () -> showMenu(true));
         button(canvas, "−", 450, 900, 540, 990, false, () -> zoom(-5));
         button(canvas, "+", 570, 900, 660, 990, false, () -> zoom(5));
-        button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::recentre);
+        button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::gather);
         renderer.menu = bitmap;
     }
 
@@ -386,9 +451,8 @@ public class MainActivity extends Activity {
             canvas.drawLine(x, y - 26, x + 20, y + 10, p);
             canvas.drawLine(x - 20, y + 10, x + 20, y + 10, p);
             canvas.drawLine(x, y + 10, x, y + 26, p);
-        } else if (id == CONTROL) {  // target
-            canvas.drawCircle(x, y, 24, p);
-            canvas.drawCircle(x, y, 7, p);
+        } else if (id == CONTROL) {
+            gamepadIcon(canvas, x, y, p);
         } else if (id == SCREEN) {
             android.graphics.Path shape = curvedShape(x, y, 28, 20, 8);
             canvas.drawPath(shape, p);
@@ -516,17 +580,7 @@ public class MainActivity extends Activity {
                         drawMenu();
                     });
         } else if (tab == CONTROL) {
-            String state = rotationSensor == null ? "غير متوفرة"
-                    : headTracking ? "شغالة" : "طافية";
-            button(canvas, "حركة الرأس: " + state, 340, 260, 940, 370, headTracking, () -> {
-                headTracking = !headTracking;
-                getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
-                recentre();
-                drawMenu();
-            });
-            label(canvas, "ضغطة مطوّلة: إخفاء وإظهار القائمة", 640, 480, 38);
-            label(canvas, "زر A للاختيار، وزر B للرجوع", 640, 550, 38);
-            label(canvas, "اسحب على الشاشة لتحريك المؤشر", 640, 620, 38);
+            drawControlPanel(canvas);
         } else {
             for (int i = 0; i < NAMES.length; i++) {
                 int row = i, top = 220 + i * 125;
@@ -541,6 +595,115 @@ public class MainActivity extends Activity {
                 drawMenu();
             });
         }
+    }
+
+    private void gamepadIcon(Canvas canvas, float x, float y, Paint p) {
+        canvas.drawRoundRect(x - 30, y - 18, x + 30, y + 18, 16, 16, p);
+        canvas.drawLine(x - 20, y, x - 8, y, p);
+        canvas.drawLine(x - 14, y - 6, x - 14, y + 6, p);
+        canvas.drawPoint(x + 10, y + 5, p);
+        canvas.drawPoint(x + 19, y - 4, p);
+    }
+
+    private Paint outline(int colour) {
+        Paint p = paint(colour);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(6);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        return p;
+    }
+
+    private void drawControlPanel(Canvas canvas) {
+        // Right to left, as in the reference: head, touch, connected devices, hand
+        String[] names = {"الرأس", "اللمس", "الأجهزة الموصولة", "اليد"};
+        boolean[] on = {headPointer, touchOn, devicesOn, false};
+        for (int i = 0; i < names.length; i++) {
+            float right = 1090 - i * 228, left = right - 210, cx = right - 105;
+            int colour = on[i] ? Color.BLACK : i == 3 ? 0x70ffffff : Color.WHITE;
+            canvas.drawRoundRect(left, 220, right, 420, 34, 34,
+                    paint(on[i] ? 0xfff0f0f0 : BUTTON));
+            Paint line = outline(colour);
+            if (i == 0) {  // eye
+                canvas.drawOval(cx - 34, 274, cx + 34, 316, line);
+                canvas.drawCircle(cx, 295, 9, line);
+            } else if (i == 1) {  // pointing finger
+                canvas.drawRoundRect(cx - 10, 262, cx + 6, 310, 8, 8, line);
+                canvas.drawRoundRect(cx - 24, 296, cx + 28, 328, 12, 12, line);
+            } else if (i == 2) {
+                gamepadIcon(canvas, cx, 295, line);
+            } else {  // open hand
+                for (int f = 0; f < 4; f++) {
+                    canvas.drawLine(cx - 20 + f * 13, 268, cx - 20 + f * 13, 300, line);
+                }
+                canvas.drawRoundRect(cx - 26, 298, cx + 26, 328, 14, 14, line);
+            }
+            Paint name = paint(colour);
+            name.setTextSize(i == 2 ? 27 : 32);
+            name.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(names[i], cx, 390, name);
+            int choice = i;
+            hits.add(new Hit(left, 220, right, 420, () -> toggleInput(choice)));
+        }
+
+        boolean gyro = headTracking && rotationSensor != null;
+        toggle(canvas, 500, "الجيروسكوب",
+                rotationSensor == null ? "غير متوفر بهذا الجهاز" : "يبقى يعمل بالنظارة",
+                gyro, () -> {
+                    headTracking = !headTracking;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
+                    if (!headTracking) {
+                        stopMoving();
+                        renderer.yaw = renderer.pitch = 0;
+                        renderer.menuYaw = renderer.menuPitch = 0;
+                    }
+                    followGaze();
+                    applyGaze();
+                    drawMenu();
+                });
+        toggle(canvas, 620, "تتبّع الحركة", "يحتاج الكاميرا، وبعده ما مضاف",
+                false, () -> message("تتبّع الحركة بعده ما مضاف"));
+        label(canvas, "ضغطة مطوّلة: إخفاء وإظهار القائمة", 640, 780, 32);
+        label(canvas, "زر A للاختيار، وزر B للرجوع", 640, 830, 32);
+    }
+
+    /** A row with its title on the right and a switch on the left. */
+    private void toggle(Canvas canvas, float top, String title, String about,
+                        boolean on, Runnable action) {
+        Paint name = paint(Color.WHITE);
+        name.setTextAlign(Paint.Align.RIGHT);
+        name.setTextSize(42);
+        canvas.drawText(title, 1080, top + 40, name);
+        name.setTextSize(30);
+        name.setColor(0xffa8adbd);
+        canvas.drawText(about, 1080, top + 84, name);
+        canvas.drawRoundRect(200, top + 12, 330, top + 82, 35, 35,
+                paint(on ? 0xff0a84ff : 0xff4a4f60));
+        canvas.drawCircle(on ? 295 : 235, top + 47, 29, paint(Color.WHITE));
+        hits.add(new Hit(160, top, 1120, top + 100, action));
+    }
+
+    private void toggleInput(int which) {
+        if (which == 3) {
+            message("التحكم باليد بعده ما مضاف");
+            return;
+        }
+        // Clicking needs the phone screen or a controller, so one of them stays on
+        if ((which == 1 && touchOn && !devicesOn) || (which == 2 && devicesOn && !touchOn)) {
+            message("لازم يبقى اللمس أو الأجهزة الموصولة شغال");
+            return;
+        }
+        if (which == 0) headPointer = !headPointer;
+        else if (which == 1) touchOn = !touchOn;
+        else devicesOn = !devicesOn;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("headPointer", headPointer)
+                .putBoolean("touch", touchOn).putBoolean("devices", devicesOn).apply();
+        applyGaze();
+        drawMenu();
+    }
+
+    private void applyGaze() {
+        renderer.gaze = headPointer && headTracking && rotationSensor != null;
     }
 
     private void change(int row, int amount) {
@@ -583,24 +746,30 @@ public class MainActivity extends Activity {
     }
 
     /** The strip under a running app. */
-    private static final String[] BAR = {"رجوع", "−", "+", "رتّب أمامي", "إغلاق", "القائمة"};
+    private static final String[] BAR =
+            {"رجوع", "−", "+", "حرّك", "رتّب أمامي", "إغلاق", "القائمة"};
 
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(PANEL));
         float w = 1280f / BAR.length;
-        for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], w * i + w / 2, 76, 36);
+        if (moving >= 0) {
+            label(canvas, "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 76, 40);
+        } else {
+            for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], w * i + w / 2, 76, 32);
+        }
         renderer.bar = bitmap;
     }
 
     private void clickBar(float x) {
-        switch (Math.min(5, (int) (x * 6))) {
+        switch (Math.min(6, (int) (x * 7))) {
             case 0: appBack(); break;
             case 1: zoom(-5); break;
             case 2: zoom(5); break;
-            case 3: recentre(); break;
-            case 4: closeWindow(renderer.active); break;
+            case 3: startMoving(); break;
+            case 4: gather(); break;
+            case 5: closeWindow(renderer.active); break;
             default: showMenu(true);
         }
     }
@@ -608,9 +777,12 @@ public class MainActivity extends Activity {
     private void showMenu(boolean show) {
         renderer.showMenu = show;
         renderer.cursorY = Math.min(1f, renderer.cursorY);
+        stopMoving();
         if (show) {
             tab = APPS;
-            recentre();  // the menu appears where you are looking
+            // The menu appears where you are looking; windows stay where they are
+            renderer.menuYaw = renderer.yaw;
+            renderer.menuPitch = renderer.pitch;
             drawMenu();
         } else {
             drawBar();
@@ -664,7 +836,7 @@ public class MainActivity extends Activity {
 
     /** Holding still hides the menu, or brings it back in front of you. */
     private final Runnable longPress = () -> {
-        if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < 0.02) {
+        if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < (renderer.gaze ? 0.05 : 0.02)) {
             pressed = false;
             showMenu(!renderer.showMenu);
             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
@@ -683,6 +855,10 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(longPress);
         if (!pressed) return;
         pressed = false;
+        if (moving >= 0) {  // this click puts the window down
+            stopMoving();
+            return;
+        }
         float x = renderer.cursorX, y = renderer.cursorY;
 
         if (renderer.showMenu) {
@@ -719,15 +895,11 @@ public class MainActivity extends Activity {
             message("Shizuku غير متصل");
             return;
         }
-        // Already open: just bring it to the front
+        // Already open: bring it here
         for (int i = 0; i < slots.length; i++) {
             if (pkg.equals(slots[i])) {
-                order.remove(Integer.valueOf(i));
-                order.add(0, i);
-                arrange();
                 showMenu(false);
-                recentre();
-                arrange();
+                bringHere(i);
                 return;
             }
         }
@@ -738,13 +910,9 @@ public class MainActivity extends Activity {
         boolean replace = free < 0;
         if (replace) free = order.get(order.size() - 1);  // the oldest window
         int slot = free;
-        order.remove(Integer.valueOf(slot));
-        order.add(0, slot);
         slots[slot] = pkg;
-        arrange();
         showMenu(false);
-        recentre();
-        arrange();
+        bringHere(slot);
         Surface target = surfaces[slot];
         send(s -> {
             if (replace) s.close(slot);
@@ -803,6 +971,7 @@ public class MainActivity extends Activity {
     };
 
     private boolean mouse(MotionEvent event) {
+        if (!devicesOn) return true;
         if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
             move(event.getX() / 900f, event.getY() / 500f);
         }
@@ -818,6 +987,10 @@ public class MainActivity extends Activity {
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            if (!devicesOn) {
+                stickX = stickY = 0;
+                return true;
+            }
             float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             stickX = hatX != 0 ? hatX : event.getAxisValue(MotionEvent.AXIS_X);
@@ -829,6 +1002,7 @@ public class MainActivity extends Activity {
 
     /** The phone screen works as a touchpad, for testing without a controller. */
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (!touchOn) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 touchTravel = 0;
@@ -858,6 +1032,8 @@ public class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean first = down && event.getRepeatCount() == 0;
+        int code = event.getKeyCode();
+        if (!devicesOn && code != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
         switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_BUTTON_A:
             case KeyEvent.KEYCODE_BUTTON_R1:
@@ -883,7 +1059,7 @@ public class MainActivity extends Activity {
                 if (first) back();
                 return true;
             case KeyEvent.KEYCODE_BUTTON_L1:
-                if (first) recentre();
+                if (first) gather();
                 return true;
             case KeyEvent.KEYCODE_BUTTON_X:
             case KeyEvent.KEYCODE_BUTTON_Y:

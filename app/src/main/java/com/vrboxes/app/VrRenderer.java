@@ -32,6 +32,9 @@ class VrRenderer implements GLSurfaceView.Renderer {
     // Floating app windows: which exist, where they hang (radians), which has the cursor
     final boolean[] open = new boolean[WINDOWS];
     final float[] angle = new float[WINDOWS];
+    final float[] tilt = new float[WINDOWS];
+    volatile float menuYaw, menuPitch;
+    volatile boolean gaze;  // the cursor follows the head
     volatile int active;
     volatile boolean depth = true;
     volatile boolean single;  // without head tracking only the active window shows
@@ -206,7 +209,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         }
         float pixelsPerRadian = eye / 1.4f;
         int centre = (eye - screenW) / 2;
-        int bottom = (height - screenH) / 2 + screenH / 12 - (int) (pitch * pixelsPerRadian);
+        int bottom = (height - screenH) / 2 + screenH / 12;
         int windowShift = depth ? side * (int) (eye * 0.010f) : 0;
         int menuShift = depth ? side * (int) (eye * 0.022f) : 0;
 
@@ -224,27 +227,34 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
 
         int current = active;
-        int activeLeft = 0;
-        for (int i = 0; i < WINDOWS; i++) {
+        int activeLeft = 0, activeBottom = bottom;
+        // The window in use is drawn last so it stays on top
+        for (int pass = 0; pass < WINDOWS; pass++) {
+            int i = (current + 1 + pass) % WINDOWS;
             if (!open[i] || (single && i != current)) continue;
-            float turn = (single ? 0f : angle[i]) - yaw;
-            turn = (float) Math.atan2(Math.sin(turn), Math.cos(turn));
+            float turn = single ? 0f : wrap(angle[i] - yaw);
+            float rise = single ? 0f : tilt[i] - pitch;
             int left = centre + (int) (turn * pixelsPerRadian) + windowShift;
-            if (i == current) activeLeft = left;
+            int low = bottom + (int) (rise * pixelsPerRadian);
+            if (i == current) {
+                activeLeft = left;
+                activeBottom = low;
+            }
             if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
-            GLES20.glViewport(left, bottom, screenW, screenH);
+            GLES20.glViewport(left, low, screenW, screenH);
             bend = appCurve;
             draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i],
                     videoMatrix[i], false);
             bend = 0;
         }
 
-        int boxLeft = activeLeft, boxBottom = bottom, boxHeight = screenH;
+        int boxLeft = activeLeft, boxBottom = activeBottom, boxHeight = screenH;
         boolean cursor = open[current];
         if (showMenu) {
             boxHeight = screenW * MENU_HEIGHT / WIDTH;
-            boxLeft = centre - (int) (yaw * pixelsPerRadian) + menuShift;
-            boxBottom = (height - boxHeight) / 2 - (int) (pitch * pixelsPerRadian);
+            boxLeft = centre + (int) (wrap(menuYaw - yaw) * pixelsPerRadian) + menuShift;
+            boxBottom = (height - boxHeight) / 2
+                    + (int) ((menuPitch - pitch) * pixelsPerRadian);
             GLES20.glViewport(boxLeft, boxBottom, screenW, boxHeight);
             bend = menuCurve;
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
@@ -252,9 +262,18 @@ class VrRenderer implements GLSurfaceView.Renderer {
             cursor = true;
         } else if (cursor) {
             // The bar covers cursorY 1.02 .. 1.16
-            GLES20.glViewport(activeLeft, bottom - (int) (screenH * 0.16f),
+            GLES20.glViewport(activeLeft, activeBottom - (int) (screenH * 0.16f),
                     screenW, (int) (screenH * 0.14f));
             draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
+        }
+
+        if (cursor && gaze) {
+            // The cursor is wherever the middle of the view meets the panel
+            int shift = showMenu ? menuShift : windowShift;
+            float x = (eye / 2f + shift - boxLeft) / screenW;
+            float y = 1f - (height / 2f - boxBottom) / boxHeight;
+            cursorX = Math.max(0f, Math.min(1f, x));
+            cursorY = Math.max(0f, Math.min(showMenu ? 1f : 1.15f, y));
         }
 
         if (cursor) {
@@ -264,6 +283,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
             draw(dotProgram, 0, 0, matrix, false);
         }
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    private static float wrap(float radians) {
+        return (float) Math.atan2(Math.sin(radians), Math.cos(radians));
     }
 
     private void drawLens(int i) {
