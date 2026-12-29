@@ -175,7 +175,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glGenTextures(1, ids, 0);
         frameTexture = ids[0];
         setup(GLES20.GL_TEXTURE_2D, frameTexture);
-        drawnScale = 0;  // sized before the next frame
+        drawnScale = scale;
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                Math.round(w / 2 * drawnScale), Math.round(h * drawnScale), 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
         GLES20.glGenFramebuffers(1, ids, 0);
         frameBuffer = ids[0];
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameBuffer);
