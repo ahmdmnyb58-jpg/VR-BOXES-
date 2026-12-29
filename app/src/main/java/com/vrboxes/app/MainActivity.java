@@ -58,8 +58,18 @@ public class MainActivity extends Activity {
     private final String[] slots = new String[VrRenderer.WINDOWS];
     private final List<Integer> order = new ArrayList<>();
     private int page;
-    private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4;
-    private static final int ACCENT = 0xff2ec4a6, PANEL = 0xe61c2030, BUTTON = 0xff2c3246;
+    private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4,
+            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9;
+    private int sheet;  // page inside a settings tab
+    private int quality, fps, clarity, theme;
+    private int dwell, mouseSpeed, padSpeed;
+    private int ink, muted, panelColour, buttonColour;
+    private float anchorX = -1, anchorY;
+    private long anchorTime;
+    private boolean dwelled;
+    private final int[] slotWidth = new int[VrRenderer.WINDOWS];
+    private final int[] slotHeight = new int[VrRenderer.WINDOWS];
+    private static final int ACCENT = 0xff2ec4a6;
     private int tab = APPS;
 
     /** A clickable area of the menu, in menu bitmap pixels. */
@@ -138,23 +148,9 @@ public class MainActivity extends Activity {
         view.setFocusableInTouchMode(true);
         setContentView(view);
 
-        for (int i = 0; i < lens.length; i++) {
-            lens[i] = getPreferences(MODE_PRIVATE).getInt(KEYS[i], DEFAULTS[i]);
-        }
-        applyLens();
-        renderer.rain = getPreferences(MODE_PRIVATE).getBoolean("rain", true);
-        curve = getPreferences(MODE_PRIVATE).getInt("curve", 0);
-        brightness = getPreferences(MODE_PRIVATE).getInt("brightness", 0);
-        applyCurve();
-        applyBrightness();
-        renderer.depth = getPreferences(MODE_PRIVATE).getBoolean("depth", true);
-        headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
-        headPointer = getPreferences(MODE_PRIVATE).getBoolean("headPointer", false);
-        touchOn = getPreferences(MODE_PRIVATE).getBoolean("touch", true);
-        devicesOn = getPreferences(MODE_PRIVATE).getBoolean("devices", true);
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        applyGaze();
+        loadSettings();
         loadApps();
         drawMenu();
 
@@ -181,8 +177,8 @@ public class MainActivity extends Activity {
         for (int slot : order) {
             worker.execute(() -> {
                 try {
-                    s.createDisplay(slot, targets[slot], VrRenderer.WIDTH,
-                            VrRenderer.HEIGHT, 213);
+                    s.createDisplay(slot, targets[slot], slotWidth[slot],
+                            slotHeight[slot], slotWidth[slot] / 6);
                 } catch (Exception e) {
                     message(e.toString());
                 }
@@ -384,18 +380,22 @@ public class MainActivity extends Activity {
     }
 
     private void label(Canvas canvas, String text, float x, float y, float size) {
-        Paint p = paint(Color.WHITE);
+        label(canvas, text, x, y, size, ink);
+    }
+
+    private void label(Canvas canvas, String text, float x, float y, float size, int colour) {
+        Paint p = paint(colour);
         p.setTextSize(size);
         p.setTextAlign(Paint.Align.CENTER);
-        p.setShadowLayer(5, 0, 2, Color.BLACK);
         canvas.drawText(text, x, y, p);
     }
 
     private void button(Canvas canvas, String text, float l, float t, float r, float b,
                         boolean selected, Runnable action) {
         float round = (b - t) / 2;
-        canvas.drawRoundRect(l, t, r, b, round, round, paint(selected ? ACCENT : BUTTON));
-        label(canvas, text, (l + r) / 2, (t + b) / 2 + 13, 36);
+        canvas.drawRoundRect(l, t, r, b, round, round,
+                paint(selected ? ACCENT : buttonColour));
+        label(canvas, text, (l + r) / 2, (t + b) / 2 + 13, 36, selected ? Color.WHITE : ink);
         hits.add(new Hit(l, t, r, b, action));
     }
 
@@ -409,7 +409,8 @@ public class MainActivity extends Activity {
         else drawPanel(canvas);
 
         button(canvas, tab == APPS ? "خروج" : "رجوع", 180, 900, 420, 990, false,
-                tab == APPS ? this::finish : () -> showMenu(true));
+                tab == APPS ? this::finish
+                        : tab >= SOUND ? () -> show(SETTINGS, 1) : () -> showMenu(true));
         button(canvas, "−", 450, 900, 540, 990, false, () -> zoom(-5));
         button(canvas, "+", 570, 900, 660, 990, false, () -> zoom(5));
         button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::gather);
@@ -417,26 +418,30 @@ public class MainActivity extends Activity {
     }
 
     private void drawToolbar(Canvas canvas) {
-        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(PANEL));
-        // Right to left: apps, place, control, screen, lens
-        int[] tabs = {APPS, PLACE, CONTROL, SCREEN, LENS};
+        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(panelColour));
+        // Right to left: apps, place, control, settings, screen, lens
+        int[] tabs = {APPS, PLACE, CONTROL, SETTINGS, SCREEN, LENS};
         for (int i = 0; i < tabs.length; i++) {
             int id = tabs[i];
-            float cx = 1010 - i * 150;
-            if (tab == id) canvas.drawCircle(cx, 90, 50, paint(ACCENT));
-            drawSymbol(canvas, id, cx, 90);
-            hits.add(new Hit(cx - 75, 30, cx + 75, 150, () -> {
-                tab = id;
-                drawMenu();
-            }));
+            float cx = 1020 - i * 125;
+            boolean selected = tab == id || (id == SETTINGS && tab >= SOUND);
+            if (selected) canvas.drawCircle(cx, 90, 50, paint(ACCENT));
+            drawSymbol(canvas, id, cx, 90, selected ? Color.WHITE : ink);
+            hits.add(new Hit(cx - 62, 30, cx + 62, 150, () -> show(id, 0)));
         }
         int level = getSystemService(android.os.BatteryManager.class)
                 .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        label(canvas, level + "%", 280, 104, 38);
+        label(canvas, level + "%", 280, 104, 36);
     }
 
-    private void drawSymbol(Canvas canvas, int id, float x, float y) {
-        Paint p = paint(Color.WHITE);
+    private void show(int id, int page) {
+        tab = id;
+        sheet = page;
+        drawMenu();
+    }
+
+    private void drawSymbol(Canvas canvas, int id, float x, float y, int colour) {
+        Paint p = paint(colour);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(6);
         p.setStrokeCap(Paint.Cap.ROUND);
@@ -453,6 +458,12 @@ public class MainActivity extends Activity {
             canvas.drawLine(x, y + 10, x, y + 26, p);
         } else if (id == CONTROL) {
             gamepadIcon(canvas, x, y, p);
+        } else if (id == SETTINGS) {  // sliders
+            for (int i = 0; i < 3; i++) {
+                float line = y - 20 + i * 20, knob = x + (i == 1 ? 10 : -10);
+                canvas.drawLine(x - 26, line, x + 26, line, p);
+                canvas.drawCircle(knob, line, 7, p);
+            }
         } else if (id == SCREEN) {
             android.graphics.Path shape = curvedShape(x, y, 28, 20, 8);
             canvas.drawPath(shape, p);
@@ -481,8 +492,8 @@ public class MainActivity extends Activity {
             float right = 1090 - i * 228, left = right - 210;
             boolean selected = curve == i;
             canvas.drawRoundRect(left, 220, right, 420, 34, 34,
-                    paint(selected ? 0xfff0f0f0 : BUTTON));
-            Paint line = paint(selected ? Color.BLACK : Color.WHITE);
+                    paint(selected ? ACCENT : buttonColour));
+            Paint line = paint(selected ? Color.WHITE : ink);
             line.setStyle(Paint.Style.STROKE);
             line.setStrokeWidth(6);
             line.setStrokeJoin(Paint.Join.ROUND);
@@ -492,7 +503,7 @@ public class MainActivity extends Activity {
                 canvas.drawLine(cx + 46, 260, cx + 66, 260, line);
                 canvas.drawLine(cx + 56, 250, cx + 56, 270, line);
             }
-            Paint name = paint(selected ? Color.BLACK : Color.WHITE);
+            Paint name = paint(selected ? Color.WHITE : ink);
             name.setTextSize(32);
             name.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(names[i], cx, 390, name);
@@ -559,7 +570,7 @@ public class MainActivity extends Activity {
         if (pages <= 15) {
             for (int i = 0; i < pages; i++) {
                 canvas.drawCircle(640 + ((pages - 1) / 2f - i) * 34, 760, 9,
-                        paint(i == page ? ACCENT : 0x80ffffff));
+                        paint(i == page ? ACCENT : muted));
             }
         } else {
             label(canvas, (page + 1) + " / " + pages, 640, 772, 34);
@@ -567,7 +578,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawPanel(Canvas canvas) {
-        canvas.drawRoundRect(160, 190, 1120, 860, 50, 50, paint(PANEL));
+        canvas.drawRoundRect(160, 190, 1120, 860, 50, 50, paint(panelColour));
         if (tab == SCREEN) {
             drawScreenPanel(canvas);
         } else if (tab == PLACE) {
@@ -581,6 +592,10 @@ public class MainActivity extends Activity {
                     });
         } else if (tab == CONTROL) {
             drawControlPanel(canvas);
+        } else if (tab == SETTINGS) {
+            drawSettings(canvas);
+        } else if (tab >= SOUND) {
+            drawDetails(canvas);
         } else {
             for (int i = 0; i < NAMES.length; i++) {
                 int row = i, top = 220 + i * 125;
@@ -614,73 +629,374 @@ public class MainActivity extends Activity {
         return p;
     }
 
+    /** A square choice with a name; greyed ones are not built yet. */
+    private void card(Canvas canvas, String name, float l, float t, float r, float b,
+                      boolean on, boolean ready, float size, Runnable action) {
+        canvas.drawRoundRect(l, t, r, b, 30, 30, paint(on ? ACCENT : buttonColour));
+        label(canvas, name, (l + r) / 2, b - 30, size, on ? Color.WHITE : ready ? ink : muted);
+        hits.add(new Hit(l, t, r, b,
+                ready ? action : () -> message("هاي الميزة بعدها ما مضافة")));
+    }
+
+    private void pager(Canvas canvas, int pages) {
+        button(canvas, ">", 1165, 480, 1255, 570, false,
+                () -> show(tab, (sheet + pages - 1) % pages));
+        button(canvas, "<", 25, 480, 115, 570, false, () -> show(tab, (sheet + 1) % pages));
+        label(canvas, (sheet + 1) + " / " + pages, 640, 848, 28, muted);
+    }
+
     private void drawControlPanel(Canvas canvas) {
+        pager(canvas, 2);
+        if (sheet == 1) {
+            drawSpeeds(canvas);
+            return;
+        }
         // Right to left, as in the reference: head, touch, connected devices, hand
         String[] names = {"الرأس", "اللمس", "الأجهزة الموصولة", "اليد"};
         boolean[] on = {headPointer, touchOn, devicesOn, false};
         for (int i = 0; i < names.length; i++) {
             float right = 1090 - i * 228, left = right - 210, cx = right - 105;
-            int colour = on[i] ? Color.BLACK : i == 3 ? 0x70ffffff : Color.WHITE;
-            canvas.drawRoundRect(left, 220, right, 420, 34, 34,
-                    paint(on[i] ? 0xfff0f0f0 : BUTTON));
-            Paint line = outline(colour);
+            int choice = i;
+            card(canvas, names[i], left, 215, right, 385, on[i], i != 3, i == 2 ? 27 : 32,
+                    () -> toggleInput(choice));
+            Paint line = outline(on[i] ? Color.WHITE : i == 3 ? muted : ink);
             if (i == 0) {  // eye
-                canvas.drawOval(cx - 34, 274, cx + 34, 316, line);
-                canvas.drawCircle(cx, 295, 9, line);
+                canvas.drawOval(cx - 34, 251, cx + 34, 293, line);
+                canvas.drawCircle(cx, 272, 9, line);
             } else if (i == 1) {  // pointing finger
-                canvas.drawRoundRect(cx - 10, 262, cx + 6, 310, 8, 8, line);
-                canvas.drawRoundRect(cx - 24, 296, cx + 28, 328, 12, 12, line);
+                canvas.drawRoundRect(cx - 10, 238, cx + 6, 284, 8, 8, line);
+                canvas.drawRoundRect(cx - 24, 272, cx + 28, 304, 12, 12, line);
             } else if (i == 2) {
-                gamepadIcon(canvas, cx, 295, line);
+                gamepadIcon(canvas, cx, 272, line);
             } else {  // open hand
                 for (int f = 0; f < 4; f++) {
-                    canvas.drawLine(cx - 20 + f * 13, 268, cx - 20 + f * 13, 300, line);
+                    canvas.drawLine(cx - 20 + f * 13, 244, cx - 20 + f * 13, 276, line);
                 }
-                canvas.drawRoundRect(cx - 26, 298, cx + 26, 328, 14, 14, line);
+                canvas.drawRoundRect(cx - 26, 274, cx + 26, 304, 14, 14, line);
             }
-            Paint name = paint(colour);
-            name.setTextSize(i == 2 ? 27 : 32);
-            name.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText(names[i], cx, 390, name);
-            int choice = i;
-            hits.add(new Hit(left, 220, right, 420, () -> toggleInput(choice)));
         }
+        label(canvas, "ضغطة مطوّلة تخفي القائمة وتظهرها، وزر B للرجوع", 640, 440, 30, muted);
+        label(canvas, "خيارات التحكم", 640, 500, 36);
 
         boolean gyro = headTracking && rotationSensor != null;
-        toggle(canvas, 500, "الجيروسكوب",
-                rotationSensor == null ? "غير متوفر بهذا الجهاز" : "يبقى يعمل بالنظارة",
-                gyro, () -> {
-                    headTracking = !headTracking;
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
-                    if (!headTracking) {
-                        stopMoving();
-                        renderer.yaw = renderer.pitch = 0;
-                        renderer.menuYaw = renderer.menuPitch = 0;
-                    }
-                    followGaze();
-                    applyGaze();
-                    drawMenu();
-                });
-        toggle(canvas, 620, "تتبّع الحركة", "يحتاج الكاميرا، وبعده ما مضاف",
-                false, () -> message("تتبّع الحركة بعده ما مضاف"));
-        label(canvas, "ضغطة مطوّلة: إخفاء وإظهار القائمة", 640, 780, 32);
-        label(canvas, "زر A للاختيار، وزر B للرجوع", 640, 830, 32);
+        option(canvas, 0, "الجيروسكوب", gyro, true, () -> {
+            headTracking = !headTracking;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("head", headTracking).apply();
+            applyHead();
+            drawMenu();
+        });
+        option(canvas, 1, "تتبّع الحركة", false, false, null);
+        option(canvas, 2, "الرأس يؤشّر واليد تضغط", false, false, null);
+        option(canvas, 3, "اليد فوق الشاشات", false, false, null);
+        option(canvas, 4, "صورة اليد كاملة", false, false, null);
+        option(canvas, 5, "نموذج اليد الخفيف", false, false, null);
     }
 
-    /** A row with its title on the right and a switch on the left. */
-    private void toggle(Canvas canvas, float top, String title, String about,
-                        boolean on, Runnable action) {
-        Paint name = paint(Color.WHITE);
+    private void option(Canvas canvas, int i, String name, boolean on, boolean ready,
+                        Runnable action) {
+        float right = 1090 - (i % 3) * 305, top = 525 + (i / 3) * 145;
+        card(canvas, name, right - 290, top, right, top + 130, on, ready, 27, action);
+    }
+
+    private void drawSpeeds(Canvas canvas) {
+        slider(canvas, 0, "مدة النظر للضغط",
+                dwell == 0 ? "طافية" : (dwell / 10f) + " ث", dwell / 30f,
+                () -> tune("dwell", dwell - 5), () -> tune("dwell", dwell + 5));
+        slider(canvas, 1, "حساسية الفأرة", mouseSpeed + "%", mouseSpeed / 100f,
+                () -> tune("mouse", mouseSpeed - 10), () -> tune("mouse", mouseSpeed + 10));
+        slider(canvas, 2, "حساسية يد التحكم", padSpeed + "%", padSpeed / 100f,
+                () -> tune("pad", padSpeed - 10), () -> tune("pad", padSpeed + 10));
+        label(canvas, "سرعة السحب باليد: بعدها ما مضافة", 640, 720, 34, muted);
+        label(canvas, "مدة النظر تشتغل من يكون «الرأس» مفعّل", 640, 790, 30, muted);
+    }
+
+    private void slider(Canvas canvas, int i, String name, String value, float part,
+                        Runnable less, Runnable more) {
+        float top = 220 + i * 150;
+        label(canvas, name + ": " + value, 640, top + 35, 36);
+        button(canvas, "−", 200, top + 30, 290, top + 120, false, less);
+        button(canvas, "+", 990, top + 30, 1080, top + 120, false, more);
+        canvas.drawRoundRect(330, top + 70, 950, top + 82, 6, 6, paint(buttonColour));
+        float x = 950 - 620 * part;  // fills from the right
+        canvas.drawRoundRect(x, top + 70, 950, top + 82, 6, 6, paint(ACCENT));
+        canvas.drawCircle(x, top + 76, 22, paint(Color.WHITE));
+    }
+
+    private void tune(String key, int value) {
+        value = key.equals("dwell") ? Math.max(0, Math.min(30, value))
+                : Math.max(10, Math.min(100, value));
+        getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply();
+        if (key.equals("dwell")) dwell = value;
+        else if (key.equals("mouse")) mouseSpeed = value;
+        else padSpeed = value;
+        drawMenu();
+    }
+
+    /** A row of choices with its name on the right. */
+    private void choices(Canvas canvas, float top, String title, String[] names,
+                         int selected, boolean[] ready, java.util.function.IntConsumer pick) {
+        Paint name = paint(ink);
+        name.setTextSize(34);
         name.setTextAlign(Paint.Align.RIGHT);
-        name.setTextSize(42);
-        canvas.drawText(title, 1080, top + 40, name);
-        name.setTextSize(30);
-        name.setColor(0xffa8adbd);
-        canvas.drawText(about, 1080, top + 84, name);
-        canvas.drawRoundRect(200, top + 12, 330, top + 82, 35, 35,
-                paint(on ? 0xff0a84ff : 0xff4a4f60));
-        canvas.drawCircle(on ? 295 : 235, top + 47, 29, paint(Color.WHITE));
-        hits.add(new Hit(160, top, 1120, top + 100, action));
+        canvas.drawText(title, 1090, top + 62, name);
+        float width = 660f / names.length;
+        canvas.drawRoundRect(190, top, 850, top + 95, 28, 28, paint(buttonColour));
+        for (int i = 0; i < names.length; i++) {
+            int choice = i;
+            float right = 850 - i * width, left = right - width;
+            boolean usable = ready == null || ready[i];
+            if (i == selected) {
+                canvas.drawRoundRect(left + 6, top + 6, right - 6, top + 89, 24, 24,
+                        paint(ACCENT));
+            }
+            label(canvas, names[i], (left + right) / 2, top + 60, 32,
+                    i == selected ? Color.WHITE : usable ? ink : muted);
+            hits.add(new Hit(left, top, right, top + 95, usable
+                    ? () -> pick.accept(choice)
+                    : () -> message("شاشة تلفونك ما تدعم هاي السرعة")));
+        }
+    }
+
+    private static final int[] RATES = {30, 60, 90, 120, 144};
+
+    private boolean supports(int rate) {
+        if (rate <= 60) return true;
+        for (android.view.Display.Mode mode : getWindowManager().getDefaultDisplay()
+                .getSupportedModes()) {
+            if (Math.abs(mode.getRefreshRate() - rate) < 2) return true;
+        }
+        return false;
+    }
+
+    private void drawSettings(Canvas canvas) {
+        pager(canvas, 2);
+        if (sheet == 1) {
+            drawList(canvas);
+            return;
+        }
+        String[] presets = {"موفّر", "متوازن", "عالٍ"};
+        for (int i = 0; i < presets.length; i++) {
+            float right = 1090 - i * 305;
+            int choice = i;
+            card(canvas, presets[i], right - 290, 215, right, 320, quality == i, true, 36,
+                    () -> preset(choice));
+        }
+        String[] rates = new String[RATES.length];
+        boolean[] usable = new boolean[RATES.length];
+        int current = 1;
+        for (int i = 0; i < RATES.length; i++) {
+            rates[i] = "" + RATES[i];
+            usable[i] = supports(RATES[i]);
+            if (RATES[i] == fps) current = i;
+        }
+        choices(canvas, 345, "سرعة العرض", rates, current, usable, i -> {
+            fps = RATES[i];
+            custom();
+        });
+        choices(canvas, 460, "وضوح النوافذ", new String[]{"عادي", "واضح", "أوضح"}, clarity,
+                null, i -> {
+                    clarity = i;
+                    custom();
+                    message("يطبّق على التطبيقات الي تفتحها من هسه");
+                });
+        choices(canvas, 575, "المظهر", new String[]{"غامق", "فاتح", "تلقائي"}, theme,
+                null, i -> {
+                    theme = i;
+                    getPreferences(MODE_PRIVATE).edit().putInt("theme", theme).apply();
+                    applyTheme();
+                    drawMenu();
+                });
+        label(canvas, "دقة الكاميرا وسرعتها: تحتاج الكاميرا، بعدها ما مضافة", 640, 750, 30, muted);
+    }
+
+    private void preset(int choice) {
+        quality = choice;
+        fps = choice == 0 ? 30 : choice == 1 ? 60 : supports(120) ? 120 : 90;
+        if (!supports(fps)) fps = 60;
+        clarity = choice;
+        saveQuality();
+    }
+
+    private void custom() {
+        quality = -1;
+        saveQuality();
+    }
+
+    private void saveQuality() {
+        getPreferences(MODE_PRIVATE).edit().putInt("quality", quality).putInt("fps", fps)
+                .putInt("clarity", clarity).apply();
+        applyQuality();
+        drawMenu();
+    }
+
+    private void applyQuality() {
+        renderer.scale = quality == 0 ? 0.7f : quality == 2 ? 1.25f : 1f;
+        renderer.frameMillis = fps <= 30 ? 33 : 0;
+        float wanted = fps <= 30 ? 60 : fps;
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode now = display.getMode(), best = null;
+        for (android.view.Display.Mode mode : display.getSupportedModes()) {
+            if (mode.getPhysicalWidth() != now.getPhysicalWidth()) continue;
+            if (best == null || Math.abs(mode.getRefreshRate() - wanted)
+                    < Math.abs(best.getRefreshRate() - wanted)) best = mode;
+        }
+        WindowManager.LayoutParams window = getWindow().getAttributes();
+        window.preferredDisplayModeId = best == null ? 0 : best.getModeId();
+        getWindow().setAttributes(window);
+    }
+
+    private void applyTheme() {
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        boolean light = theme == 1 || (theme == 2 && !night);
+        ink = light ? 0xff10141c : Color.WHITE;
+        muted = light ? 0xff8a909e : 0xff7d8499;
+        panelColour = light ? 0xf2f4f5f8 : 0xe61c2030;
+        buttonColour = light ? 0xffdfe2e9 : 0xff2c3246;
+    }
+
+    private void drawList(Canvas canvas) {
+        String[] curves = {"مسطّحة", "انحناء خفيف", "انحناء كبير", "تلقائي"};
+        String[] names = {"البيئات", "التحكم", "النظارة", "الشاشات", "الصوت",
+                "الحرارة والبطارية", "الاختصارات", "معلومات الجهاز"};
+        String[] values = {"غابة ليلية", headPointer ? "الرأس" : touchOn ? "اللمس" : "يد التحكم",
+                "VR Box", curves[curve], "", "", "", android.os.Build.MODEL};
+        int[] targets = {PLACE, CONTROL, LENS, SCREEN, SOUND, HEAT, SHORTCUTS, DEVICE};
+        for (int i = 0; i < names.length; i++) {
+            float top = 205 + i * 68;
+            int target = targets[i];
+            canvas.drawRoundRect(190, top, 1090, top + 62, 20, 20, paint(buttonColour));
+            Paint text = paint(ink);
+            text.setTextSize(32);
+            text.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(names[i], 1060, top + 42, text);
+            text.setColor(muted);
+            text.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText("‹  " + values[i], 220, top + 42, text);
+            hits.add(new Hit(190, top, 1090, top + 62, () -> show(target, 0)));
+        }
+        canvas.drawRoundRect(340, 752, 940, 815, 31, 31, paint(buttonColour));
+        label(canvas, "أعد الإعدادات إلى الأصل", 640, 795, 32, 0xffff453a);
+        hits.add(new Hit(340, 752, 940, 815, () -> {
+            getPreferences(MODE_PRIVATE).edit().clear().apply();
+            loadSettings();
+            drawMenu();
+        }));
+    }
+
+    private void drawDetails(Canvas canvas) {
+        List<String> lines = new ArrayList<>();
+        String title;
+        if (tab == SOUND) {
+            title = "الصوت";
+            android.media.AudioManager audio =
+                    getSystemService(android.media.AudioManager.class);
+            int stream = android.media.AudioManager.STREAM_MUSIC;
+            lines.add("مستوى الصوت: " + audio.getStreamVolume(stream) + " من "
+                    + audio.getStreamMaxVolume(stream));
+            button(canvas, "−", 340, 500, 560, 620, false, () -> volume(-1));
+            button(canvas, "+", 720, 500, 940, 620, false, () -> volume(1));
+        } else if (tab == HEAT) {
+            title = "الحرارة والبطارية";
+            Intent battery = registerReceiver(null,
+                    new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery != null) {
+                lines.add("البطارية: " + battery.getIntExtra("level", 0) + "%");
+                lines.add("حرارة البطارية: " + battery.getIntExtra("temperature", 0) / 10f
+                        + " °C");
+                lines.add(battery.getIntExtra("plugged", 0) != 0 ? "على الشحن" : "مو على الشحن");
+            }
+            int heat = getSystemService(android.os.PowerManager.class).getCurrentThermalStatus();
+            lines.add("حالة الجهاز: " + (heat <= 1 ? "طبيعية" : heat == 2 ? "دافي" : "حار، ريّحه"));
+            button(canvas, "تحديث", 480, 720, 800, 820, false, this::drawMenu);
+        } else if (tab == SHORTCUTS) {
+            title = "الاختصارات";
+            lines.add("A أو R1: ضغط");
+            lines.add("B: رجوع");
+            lines.add("X أو Y أو Start: القائمة");
+            lines.add("L1: رتّب أمامي");
+            lines.add("ضغطة مطوّلة: إخفاء وإظهار القائمة");
+        } else {
+            title = "معلومات الجهاز";
+            lines.add(android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+            lines.add("Android " + android.os.Build.VERSION.RELEASE);
+            lines.add("سرعة الشاشة: " + Math.round(
+                    getWindowManager().getDefaultDisplay().getRefreshRate()) + " Hz");
+            lines.add("الجيروسكوب: " + (rotationSensor == null ? "غير متوفر" : "متوفر"));
+            try {
+                lines.add("VR Boxes " + getPackageManager()
+                        .getPackageInfo(getPackageName(), 0).versionName);
+            } catch (PackageManager.NameNotFoundException e) {
+                lines.add("VR Boxes");
+            }
+        }
+        label(canvas, title, 640, 275, 46);
+        for (int i = 0; i < lines.size(); i++) label(canvas, lines.get(i), 640, 370 + i * 75, 36);
+    }
+
+    private void volume(int step) {
+        getSystemService(android.media.AudioManager.class).adjustStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC, step, 0);
+        drawMenu();
+    }
+
+    private void loadSettings() {
+        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        for (int i = 0; i < lens.length; i++) lens[i] = saved.getInt(KEYS[i], DEFAULTS[i]);
+        renderer.rain = saved.getBoolean("rain", true);
+        curve = saved.getInt("curve", 0);
+        brightness = saved.getInt("brightness", 0);
+        renderer.depth = saved.getBoolean("depth", true);
+        headTracking = saved.getBoolean("head", true);
+        headPointer = saved.getBoolean("headPointer", false);
+        touchOn = saved.getBoolean("touch", true);
+        devicesOn = saved.getBoolean("devices", true);
+        quality = saved.getInt("quality", 1);
+        fps = saved.getInt("fps", 60);
+        clarity = saved.getInt("clarity", 1);
+        theme = saved.getInt("theme", 0);
+        dwell = saved.getInt("dwell", 15);
+        mouseSpeed = saved.getInt("mouse", 70);
+        padSpeed = saved.getInt("pad", 80);
+        applyLens();
+        applyCurve();
+        applyBrightness();
+        applyQuality();
+        applyTheme();
+        applyHead();
+    }
+
+    private void applyHead() {
+        if (!headTracking) {
+            stopMoving();
+            renderer.yaw = renderer.pitch = 0;
+            renderer.menuYaw = renderer.menuPitch = 0;
+        }
+        followGaze();
+        applyGaze();
+    }
+
+    /** With head pointing, looking at one spot for a while clicks it. */
+    private void dwellStep() {
+        if (!renderer.gaze || !renderer.aimed || dwell == 0 || pressed || moving >= 0) {
+            if (!renderer.aimed) anchorX = -1;
+            return;
+        }
+        float x = renderer.cursorX, y = renderer.cursorY;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (anchorX < 0 || Math.hypot(x - anchorX, y - anchorY) > (dwelled ? 0.06 : 0.03)) {
+            anchorX = x;
+            anchorY = y;
+            anchorTime = now;
+            dwelled = false;
+        } else if (!dwelled && now - anchorTime >= dwell * 100L) {
+            dwelled = true;
+            pressed = true;
+            pressX = x;
+            pressY = y;
+            release();
+        }
     }
 
     private void toggleInput(int which) {
@@ -752,7 +1068,7 @@ public class MainActivity extends Activity {
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(PANEL));
+        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(panelColour));
         float w = 1280f / BAR.length;
         if (moving >= 0) {
             label(canvas, "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 76, 40);
@@ -778,6 +1094,7 @@ public class MainActivity extends Activity {
         renderer.showMenu = show;
         renderer.cursorY = Math.min(1f, renderer.cursorY);
         stopMoving();
+        anchorX = -1;
         if (show) {
             tab = APPS;
             // The menu appears where you are looking; windows stay where they are
@@ -877,10 +1194,10 @@ public class MainActivity extends Activity {
             clickBar(x);
             return;
         }
-        int x1 = (int) (pressX * VrRenderer.WIDTH);
-        int y1 = (int) (Math.min(1f, pressY) * VrRenderer.HEIGHT);
-        int x2 = (int) (x * VrRenderer.WIDTH);
-        int y2 = (int) (y * VrRenderer.HEIGHT);
+        int x1 = (int) (pressX * slotWidth[slot]);
+        int y1 = (int) (Math.min(1f, pressY) * slotHeight[slot]);
+        int x2 = (int) (x * slotWidth[slot]);
+        int y2 = (int) (y * slotHeight[slot]);
         if (Math.hypot(x - pressX, y - pressY) > 0.04) {
             send(s -> s.swipe(slot, x1, y1, x2, y2, 250));
         } else {
@@ -914,10 +1231,15 @@ public class MainActivity extends Activity {
         showMenu(false);
         bringHere(slot);
         Surface target = surfaces[slot];
+        // Sharper windows have more pixels and the same layout
+        int[][] sizes = {{960, 540}, {1280, 720}, {1920, 1080}};
+        int w = sizes[clarity][0], h = sizes[clarity][1];
+        slotWidth[slot] = w;
+        slotHeight[slot] = h;
+        renderer.setBufferSize(slot, w, h);
         send(s -> {
             if (replace) s.close(slot);
-            String output = s.createDisplay(slot, target, VrRenderer.WIDTH,
-                    VrRenderer.HEIGHT, 213);
+            String output = s.createDisplay(slot, target, w, h, w / 6);
             if (output.isEmpty()) output = s.launch(slot, component);
             else output = "Error " + output;
             if (output.contains("Error") || output.contains("Exception")) {
@@ -941,6 +1263,8 @@ public class MainActivity extends Activity {
         if (!renderer.showMenu) {
             if (order.isEmpty()) showMenu(true);
             else appBack();
+        } else if (tab >= SOUND) {
+            show(SETTINGS, 1);
         } else if (tab != APPS) {
             showMenu(true);
         } else if (!order.isEmpty()) {
@@ -964,8 +1288,9 @@ public class MainActivity extends Activity {
     private final Runnable stickLoop = new Runnable() {
         @Override public void run() {
             if (Math.abs(stickX) > 0.15f || Math.abs(stickY) > 0.15f) {
-                move(stickX * 0.012f, stickY * 0.018f);
+                move(stickX * 0.012f * padSpeed / 80, stickY * 0.018f * padSpeed / 80);
             }
+            dwellStep();
             handler.postDelayed(this, 16);
         }
     };
@@ -973,7 +1298,7 @@ public class MainActivity extends Activity {
     private boolean mouse(MotionEvent event) {
         if (!devicesOn) return true;
         if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
-            move(event.getX() / 900f, event.getY() / 500f);
+            move(event.getX() / 900f * mouseSpeed / 70, event.getY() / 500f * mouseSpeed / 70);
         }
         if (event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS) {
             if (event.getActionButton() == MotionEvent.BUTTON_PRIMARY) press();

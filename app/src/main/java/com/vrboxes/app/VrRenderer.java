@@ -35,6 +35,25 @@ class VrRenderer implements GLSurfaceView.Renderer {
     final float[] tilt = new float[WINDOWS];
     volatile float menuYaw, menuPitch;
     volatile boolean gaze;  // the cursor follows the head
+    volatile boolean aimed;  // and the head is really pointing at the panel
+    volatile float scale = 1f;  // drawing resolution
+    volatile int frameMillis;  // minimum time between frames, 0 for no limit
+    private final int[] bufferWidth = {WIDTH, WIDTH, WIDTH};
+    private final int[] bufferHeight = {HEIGHT, HEIGHT, HEIGHT};
+    private float drawnScale;
+    private long lastFrame;
+
+    /** Picture size of one window, used by the next app opened in it. */
+    void setBufferSize(int slot, int w, int h) {
+        bufferWidth[slot] = w;
+        bufferHeight[slot] = h;
+        if (streams[slot] != null) streams[slot].setDefaultBufferSize(w, h);
+    }
+
+    private void viewport(int x, int y, int w, int h) {
+        GLES20.glViewport(Math.round(x * drawnScale), Math.round(y * drawnScale),
+                Math.round(w * drawnScale), Math.round(h * drawnScale));
+    }
     volatile int active;
     volatile boolean depth = true;
     volatile boolean single;  // without head tracking only the active window shows
@@ -140,7 +159,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < WINDOWS; i++) {
             setup(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i]);
             streams[i] = new SurfaceTexture(videoTextures[i]);
-            streams[i].setDefaultBufferSize(WIDTH, HEIGHT);
+            streams[i].setDefaultBufferSize(bufferWidth[i], bufferHeight[i]);
             surfaces[i] = new Surface(streams[i]);
         }
         onSurfaces.accept(surfaces);
@@ -156,8 +175,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glGenTextures(1, ids, 0);
         frameTexture = ids[0];
         setup(GLES20.GL_TEXTURE_2D, frameTexture);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w / 2, h, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        drawnScale = 0;  // sized before the next frame
         GLES20.glGenFramebuffers(1, ids, 0);
         frameBuffer = ids[0];
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameBuffer);
@@ -168,6 +186,17 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onDrawFrame(GL10 gl) {
+        int limit = frameMillis;
+        long wait = lastFrame + limit - android.os.SystemClock.uptimeMillis();
+        if (limit > 0 && wait > 0) android.os.SystemClock.sleep(wait);
+        lastFrame = android.os.SystemClock.uptimeMillis();
+        if (drawnScale != scale) {
+            drawnScale = scale;
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, frameTexture);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    Math.round(width / 2 * drawnScale), Math.round(height * drawnScale), 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        }
         float[][] videoMatrix = new float[WINDOWS][16];
         for (int i = 0; i < WINDOWS; i++) {
             streams[i].updateTexImage();
@@ -214,7 +243,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int menuShift = depth ? side * (int) (eye * 0.022f) : 0;
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameBuffer);
-        GLES20.glViewport(0, 0, eye, height);
+        viewport(0, 0, eye, height);
         GLES20.glUseProgram(sceneProgram);
         GLES20.glUniform2f(GLES20.glGetUniformLocation(sceneProgram, "head"), yaw, pitch);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "time"),
@@ -241,7 +270,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 activeBottom = low;
             }
             if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
-            GLES20.glViewport(left, low, screenW, screenH);
+            viewport(left, low, screenW, screenH);
             bend = appCurve;
             draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i],
                     videoMatrix[i], false);
@@ -255,14 +284,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
             boxLeft = centre + (int) (wrap(menuYaw - yaw) * pixelsPerRadian) + menuShift;
             boxBottom = (height - boxHeight) / 2
                     + (int) ((menuPitch - pitch) * pixelsPerRadian);
-            GLES20.glViewport(boxLeft, boxBottom, screenW, boxHeight);
+            viewport(boxLeft, boxBottom, screenW, boxHeight);
             bend = menuCurve;
             draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
             bend = 0;
             cursor = true;
         } else if (cursor) {
             // The bar covers cursorY 1.02 .. 1.16
-            GLES20.glViewport(activeLeft, activeBottom - (int) (screenH * 0.16f),
+            viewport(activeLeft, activeBottom - (int) (screenH * 0.16f),
                     screenW, (int) (screenH * 0.14f));
             draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
         }
@@ -272,13 +301,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
             int shift = showMenu ? menuShift : windowShift;
             float x = (eye / 2f + shift - boxLeft) / screenW;
             float y = 1f - (height / 2f - boxBottom) / boxHeight;
+            aimed = x >= 0f && x <= 1f && y >= 0f && y <= (showMenu ? 1f : 1.15f);
             cursorX = Math.max(0f, Math.min(1f, x));
             cursorY = Math.max(0f, Math.min(showMenu ? 1f : 1.15f, y));
         }
 
         if (cursor) {
             int dot = Math.max(14, screenW / 36);
-            GLES20.glViewport(boxLeft + (int) (cursorX * screenW) - dot / 2,
+            viewport(boxLeft + (int) (cursorX * screenW) - dot / 2,
                     boxBottom + (int) ((bentY() + 1f) / 2f * boxHeight) - dot / 2, dot, dot);
             draw(dotProgram, 0, 0, matrix, false);
         }
