@@ -16,8 +16,9 @@ import java.lang.reflect.Constructor;
 public class VrService extends IVrService.Stub {
 
     private final Context context;
-    private VirtualDisplay display;
-    private int displayId = -1;
+    // One virtual display for each floating window
+    private final VirtualDisplay[] displays = new VirtualDisplay[3];
+    private final String[] packages = new String[3];
     private String oldResizable;
 
     public VrService(Context base) {
@@ -36,10 +37,10 @@ public class VrService extends IVrService.Stub {
     }
 
     @Override
-    public synchronized String createDisplay(Surface surface, int width, int height, int dpi) {
+    public synchronized String createDisplay(int slot, Surface surface, int width, int height, int dpi) {
         try {
-            if (display != null) {
-                display.setSurface(surface);
+            if (displays[slot] != null) {
+                displays[slot].setSurface(surface);
                 return "";
             }
             int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
@@ -55,11 +56,13 @@ public class VrService extends IVrService.Stub {
                     DisplayManager.class.getDeclaredConstructor(Context.class);
             constructor.setAccessible(true);
             DisplayManager manager = constructor.newInstance(context);
-            display = manager.createVirtualDisplay("vr-boxes", width, height, dpi, surface, flags);
-            displayId = display.getDisplay().getDisplayId();
+            displays[slot] = manager.createVirtualDisplay("vr-boxes-" + slot,
+                    width, height, dpi, surface, flags);
 
-            oldResizable = run("settings get global force_resizable_activities").trim();
-            run("settings put global force_resizable_activities 1");
+            if (oldResizable == null) {
+                oldResizable = run("settings get global force_resizable_activities").trim();
+                run("settings put global force_resizable_activities 1");
+            }
             return "";
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
@@ -67,43 +70,50 @@ public class VrService extends IVrService.Stub {
         }
     }
 
+    private int id(int slot) {
+        VirtualDisplay d = displays[slot];
+        return d == null ? -1 : d.getDisplay().getDisplayId();
+    }
+
     @Override
-    public String launch(String component) {
-        if (displayId < 0) return "no display";
+    public String launch(int slot, String component) {
+        if (id(slot) < 0) return "Error: no display";
         String pkg = component.substring(0, component.indexOf('/'));
+        packages[slot] = pkg;
         run("am force-stop " + quote(pkg));
-        return run("am start --display " + displayId
+        return run("am start --display " + id(slot)
                 + " --windowingMode 1 -f 0x18000000"
                 + " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
                 + " -n " + quote(component));
     }
 
     @Override
-    public void tap(int x, int y) {
-        if (displayId >= 0) run("input -d " + displayId + " tap " + x + " " + y);
+    public void tap(int slot, int x, int y) {
+        if (id(slot) >= 0) run("input -d " + id(slot) + " tap " + x + " " + y);
     }
 
     @Override
-    public void swipe(int x1, int y1, int x2, int y2, int durationMs) {
-        if (displayId >= 0) {
-            run("input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2
+    public void swipe(int slot, int x1, int y1, int x2, int y2, int durationMs) {
+        if (id(slot) >= 0) {
+            run("input -d " + id(slot) + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2
                     + " " + durationMs);
         }
     }
 
     @Override
-    public String back() {
-        if (displayId < 0) return "no display";
-        String error = run("input -d " + displayId + " keyevent 4").trim();
+    public String back(int slot) {
+        int display = id(slot);
+        if (display < 0) return "empty";
+        String error = run("input -d " + display + " keyevent 4").trim();
         if (!error.isEmpty()) return error;
         try {
             Thread.sleep(600);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        // Is anything still open on our display?
+        // Is anything still open on that display?
         String dump = run("dumpsys activity activities");
-        int start = dump.indexOf("Display #" + displayId + " ");
+        int start = dump.indexOf("Display #" + display + " ");
         if (start < 0) return "";
         int end = dump.indexOf("Display #", start + 1);
         String section = dump.substring(start, end < 0 ? dump.length() : end);
@@ -111,16 +121,23 @@ public class VrService extends IVrService.Stub {
     }
 
     @Override
+    public synchronized void close(int slot) {
+        if (packages[slot] != null) run("am force-stop " + quote(packages[slot]));
+        if (displays[slot] != null) displays[slot].release();
+        packages[slot] = null;
+        displays[slot] = null;
+    }
+
+    @Override
     public synchronized void destroy() {
-        if (display != null) {
-            display.release();
-            display = null;
-            if (oldResizable != null) {
-                if (oldResizable.equals("null")) {
-                    run("settings delete global force_resizable_activities");
-                } else {
-                    run("settings put global force_resizable_activities " + quote(oldResizable));
-                }
+        for (VirtualDisplay d : displays) {
+            if (d != null) d.release();
+        }
+        if (oldResizable != null) {
+            if (oldResizable.equals("null")) {
+                run("settings delete global force_resizable_activities");
+            } else {
+                run("settings put global force_resizable_activities " + quote(oldResizable));
             }
         }
         System.exit(0);

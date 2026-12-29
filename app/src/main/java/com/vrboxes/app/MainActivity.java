@@ -53,7 +53,10 @@ public class MainActivity extends Activity {
     private GLSurfaceView view;
     private VrRenderer renderer;
     private IVrService service;
-    private Surface surface;
+    private Surface[] surfaces;
+    // Package shown in each window, and the windows from newest to oldest
+    private final String[] slots = new String[VrRenderer.WINDOWS];
+    private final List<Integer> order = new ArrayList<>();
     private int page;
     private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4;
     private static final int ACCENT = 0xff2ec4a6, PANEL = 0xe61c2030, BUTTON = 0xff2c3246;
@@ -93,12 +96,12 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(3);
+            .daemon(false).processNameSuffix("vr").version(4);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = IVrService.Stub.asInterface(binder);
-            createDisplay();
+            restoreWindows();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;
@@ -118,8 +121,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         renderer = new VrRenderer(s -> handler.post(() -> {
-            surface = s;
-            createDisplay();
+            surfaces = s;
+            restoreWindows();
         }));
         view = new GLSurfaceView(this) {
             @Override public boolean onCapturedPointerEvent(MotionEvent event) {
@@ -142,6 +145,7 @@ public class MainActivity extends Activity {
         brightness = getPreferences(MODE_PRIVATE).getInt("brightness", 0);
         applyCurve();
         applyBrightness();
+        renderer.depth = getPreferences(MODE_PRIVATE).getBoolean("depth", true);
         headTracking = getPreferences(MODE_PRIVATE).getBoolean("head", true);
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
@@ -163,18 +167,21 @@ public class MainActivity extends Activity {
         Shizuku.bindUserService(serviceArgs, connection);
     }
 
-    private void createDisplay() {
+    /** Reconnects open windows after the drawing surface was recreated. */
+    private void restoreWindows() {
         IVrService s = service;
-        Surface target = surface;
-        if (s == null || target == null) return;
-        worker.execute(() -> {
-            try {
-                String error = s.createDisplay(target, VrRenderer.WIDTH, VrRenderer.HEIGHT, 213);
-                if (!error.isEmpty()) message("خطأ الشاشة الوهمية: " + error);
-            } catch (Exception e) {
-                message(e.toString());
-            }
-        });
+        Surface[] targets = surfaces;
+        if (s == null || targets == null) return;
+        for (int slot : order) {
+            worker.execute(() -> {
+                try {
+                    s.createDisplay(slot, targets[slot], VrRenderer.WIDTH,
+                            VrRenderer.HEIGHT, 213);
+                } catch (Exception e) {
+                    message(e.toString());
+                }
+            });
+        }
     }
 
     @Override protected void onResume() {
@@ -234,6 +241,7 @@ public class MainActivity extends Activity {
             float turn = yawNow - yawCentre;
             renderer.yaw = (float) Math.atan2(Math.sin(turn), Math.cos(turn));
             renderer.pitch = pitchNow - pitchCentre;
+            followGaze();
         }
 
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
@@ -245,6 +253,40 @@ public class MainActivity extends Activity {
         needCentre = true;
         renderer.yaw = 0;
         renderer.pitch = 0;
+        followGaze();
+    }
+
+    // ---------- Windows ----------
+
+    /** The window being looked at gets the cursor. */
+    private void followGaze() {
+        renderer.single = !headTracking || rotationSensor == null;
+        if (renderer.single || pressed || order.isEmpty()) return;
+        float best = Float.MAX_VALUE;
+        for (int slot : order) {
+            float turn = renderer.angle[slot] - renderer.yaw;
+            float distance = (float) Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)));
+            if (distance < best) {
+                best = distance;
+                renderer.active = slot;
+            }
+        }
+    }
+
+    /** Newest window in front, the one before on the right, the oldest on the left. */
+    private void arrange() {
+        float[] places = {0f, 1.25f, -1.25f};
+        for (int i = 0; i < order.size(); i++) renderer.angle[order.get(i)] = places[i];
+        for (int i = 0; i < slots.length; i++) renderer.open[i] = slots[i] != null;
+        if (!order.isEmpty()) renderer.active = order.get(0);
+    }
+
+    private void closeWindow(int slot) {
+        slots[slot] = null;
+        order.remove(Integer.valueOf(slot));
+        arrange();
+        send(s -> s.close(slot));
+        if (order.isEmpty()) showMenu(true);
     }
 
     // ---------- Menu ----------
@@ -404,6 +446,13 @@ public class MainActivity extends Activity {
         label(canvas, "السطوع: " + (brightness == 0 ? "تلقائي" : brightness + "%"), 640, 640, 42);
         button(canvas, "−", 200, 580, 300, 670, false, () -> brighten(-10));
         button(canvas, "+", 980, 580, 1080, 670, false, () -> brighten(10));
+        button(canvas, renderer.depth ? "رؤية العمق: شغالة" : "رؤية العمق: طافية",
+                340, 720, 940, 820, renderer.depth, () -> {
+                    renderer.depth = !renderer.depth;
+                    getPreferences(MODE_PRIVATE).edit()
+                            .putBoolean("depth", renderer.depth).apply();
+                    drawMenu();
+                });
     }
 
     private void applyCurve() {
@@ -475,7 +524,7 @@ public class MainActivity extends Activity {
                 recentre();
                 drawMenu();
             });
-            label(canvas, "ضغطة مطوّلة: الشاشة تجي كدامك", 640, 480, 38);
+            label(canvas, "ضغطة مطوّلة: إخفاء وإظهار القائمة", 640, 480, 38);
             label(canvas, "زر A للاختيار، وزر B للرجوع", 640, 550, 38);
             label(canvas, "اسحب على الشاشة لتحريك المؤشر", 640, 620, 38);
         } else {
@@ -534,22 +583,24 @@ public class MainActivity extends Activity {
     }
 
     /** The strip under a running app. */
-    private static final String[] BAR = {"رجوع", "−", "+", "رتّب أمامي", "القائمة"};
+    private static final String[] BAR = {"رجوع", "−", "+", "رتّب أمامي", "إغلاق", "القائمة"};
 
     private void drawBar() {
         Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(PANEL));
-        for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], 128 + i * 256, 76, 42);
+        float w = 1280f / BAR.length;
+        for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], w * i + w / 2, 76, 36);
         renderer.bar = bitmap;
     }
 
     private void clickBar(float x) {
-        switch (Math.min(4, (int) (x * 5))) {
+        switch (Math.min(5, (int) (x * 6))) {
             case 0: appBack(); break;
             case 1: zoom(-5); break;
             case 2: zoom(5); break;
             case 3: recentre(); break;
+            case 4: closeWindow(renderer.active); break;
             default: showMenu(true);
         }
     }
@@ -559,6 +610,7 @@ public class MainActivity extends Activity {
         renderer.cursorY = Math.min(1f, renderer.cursorY);
         if (show) {
             tab = APPS;
+            recentre();  // the menu appears where you are looking
             drawMenu();
         } else {
             drawBar();
@@ -610,11 +662,11 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Holding still brings the screen in front of the current head direction. */
+    /** Holding still hides the menu, or brings it back in front of you. */
     private final Runnable longPress = () -> {
         if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < 0.02) {
             pressed = false;
-            recentre();
+            showMenu(!renderer.showMenu);
             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         }
     };
@@ -643,6 +695,8 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        int slot = renderer.active;
+        if (slots[slot] == null) return;
         if (y > 1f) {
             clickBar(x);
             return;
@@ -652,36 +706,80 @@ public class MainActivity extends Activity {
         int x2 = (int) (x * VrRenderer.WIDTH);
         int y2 = (int) (y * VrRenderer.HEIGHT);
         if (Math.hypot(x - pressX, y - pressY) > 0.04) {
-            send(s -> s.swipe(x1, y1, x2, y2, 250));
+            send(s -> s.swipe(slot, x1, y1, x2, y2, 250));
         } else {
-            send(s -> s.tap(x2, y2));
+            send(s -> s.tap(slot, x2, y2));
         }
     }
 
     private void open(ResolveInfo info) {
-        String component = info.activityInfo.packageName + "/" + info.activityInfo.name;
+        String pkg = info.activityInfo.packageName;
+        String component = pkg + "/" + info.activityInfo.name;
+        if (service == null || surfaces == null) {
+            message("Shizuku غير متصل");
+            return;
+        }
+        // Already open: just bring it to the front
+        for (int i = 0; i < slots.length; i++) {
+            if (pkg.equals(slots[i])) {
+                order.remove(Integer.valueOf(i));
+                order.add(0, i);
+                arrange();
+                showMenu(false);
+                recentre();
+                arrange();
+                return;
+            }
+        }
+        int free = -1;
+        for (int i = 0; i < slots.length && free < 0; i++) {
+            if (slots[i] == null) free = i;
+        }
+        boolean replace = free < 0;
+        if (replace) free = order.get(order.size() - 1);  // the oldest window
+        int slot = free;
+        order.remove(Integer.valueOf(slot));
+        order.add(0, slot);
+        slots[slot] = pkg;
+        arrange();
         showMenu(false);
+        recentre();
+        arrange();
+        Surface target = surfaces[slot];
         send(s -> {
-            String output = s.launch(component);
+            if (replace) s.close(slot);
+            String output = s.createDisplay(slot, target, VrRenderer.WIDTH,
+                    VrRenderer.HEIGHT, 213);
+            if (output.isEmpty()) output = s.launch(slot, component);
+            else output = "Error " + output;
             if (output.contains("Error") || output.contains("Exception")) {
                 message(output.length() > 200 ? output.substring(0, 200) : output);
             }
         });
     }
 
-    /** Back inside the app; returns to the menu once the app has closed. */
+    /** Back inside the window being looked at; an emptied window is removed. */
     private void appBack() {
+        int slot = renderer.active;
+        if (slots[slot] == null) return;
         send(s -> {
-            String result = s.back();
-            if (result.equals("empty")) runOnUiThread(() -> showMenu(true));
+            String result = s.back(slot);
+            if (result.equals("empty")) runOnUiThread(() -> closeWindow(slot));
             else if (!result.isEmpty()) message(result);
         });
     }
 
     private void back() {
-        if (!renderer.showMenu) appBack();
-        else if (tab != APPS) showMenu(true);
-        else finish();
+        if (!renderer.showMenu) {
+            if (order.isEmpty()) showMenu(true);
+            else appBack();
+        } else if (tab != APPS) {
+            showMenu(true);
+        } else if (!order.isEmpty()) {
+            showMenu(false);
+        } else {
+            finish();
+        }
     }
 
     private void move(float dx, float dy) {
