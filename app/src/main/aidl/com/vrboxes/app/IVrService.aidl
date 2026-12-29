@@ -12,4 +12,6 @@ interface IVrService {
     void swipe(int slot, int x1, int y1, int x2, int y2, int durationMs) = 4;
     String back(int slot) = 5;
     void close(int slot) = 6;
+    void key(int slot, int code) = 7;
+    void resize(int slot, int width, int height, int dpi) = 8;
 }

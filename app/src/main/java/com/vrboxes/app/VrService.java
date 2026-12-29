@@ -101,6 +101,16 @@ public class VrService extends IVrService.Stub {
     }
 
     @Override
+    public void key(int slot, int code) {
+        if (id(slot) >= 0) run("input -d " + id(slot) + " keyevent " + code);
+    }
+
+    @Override
+    public synchronized void resize(int slot, int width, int height, int dpi) {
+        if (displays[slot] != null) displays[slot].resize(width, height, dpi);
+    }
+
+    @Override
     public String back(int slot) {
         int display = id(slot);
         if (display < 0) return "empty";

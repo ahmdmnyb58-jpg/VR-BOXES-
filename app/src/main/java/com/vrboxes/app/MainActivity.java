@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
     private final List<Integer> order = new ArrayList<>();
     private int page;
     private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4,
-            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9;
+            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9, KEYBOARD = 10;
     private int sheet;  // page inside a settings tab
     private int quality, fps, clarity, theme;
     private int dwell, mouseSpeed, padSpeed;
@@ -69,6 +69,33 @@ public class MainActivity extends Activity {
     private boolean dwelled;
     private final int[] slotWidth = new int[VrRenderer.WINDOWS];
     private final int[] slotHeight = new int[VrRenderer.WINDOWS];
+    private final int[] slotDpi = new int[VrRenderer.WINDOWS];
+    private String place;
+    private final java.util.Map<String, Bitmap> thumbnails = new java.util.HashMap<>();
+    // Resizing a window by an edge or a corner
+    private boolean resizeX, resizeY, swallow;
+    private float grabX, grabY, startWide, startHigh;
+    // Typing
+    private String typed = "";
+    private int typingSlot, language;
+    private android.speech.SpeechRecognizer recognizer;
+
+    /** name, title, weather effect, colour */
+    private static final Object[][] PLACES = {
+            {"cinema", "سينما مظلمة", 0, 1f, 1f, 1f},
+            {"campfire", "نار بليلة ممطرة", 5, 1f, 1f, 1f},
+            {"rainforest", "مطر بالغابة", 1, 0.75f, 0.8f, 0.85f},
+            {"storm", "عاصفة رعدية", 4, 0.4f, 0.42f, 0.5f},
+            {"desertnight", "ليلة بالصحراء", 0, 0.8f, 0.85f, 1f},
+            {"snownight", "ليلة ثلجية", 2, 0.45f, 0.52f, 0.7f},
+            {"sandstorm", "عاصفة رملية", 3, 1f, 0.9f, 0.75f},
+            {"forest", "غابة", 0, 1f, 1f, 1f},
+            {"beach", "شاطئ", 0, 1f, 1f, 1f},
+            {"sunrise", "شروق البحر", 0, 1f, 1f, 1f},
+            {"lake", "بحيرة", 0, 1f, 1f, 1f},
+            {"stars", "ليل النجوم", 0, 1f, 1f, 1f},
+            {"lounge", "صالة فخمة", 0, 1f, 1f, 1f},
+    };
     private static final int ACCENT = 0xff2ec4a6;
     private int tab = APPS;
 
@@ -108,7 +135,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(4);
+            .daemon(false).processNameSuffix("vr").version(5);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -135,7 +162,7 @@ public class MainActivity extends Activity {
         renderer = new VrRenderer(s -> handler.post(() -> {
             surfaces = s;
             restoreWindows();
-        }));
+        }), this::scenery);
         view = new GLSurfaceView(this) {
             @Override public boolean onCapturedPointerEvent(MotionEvent event) {
                 return mouse(event);
@@ -178,7 +205,7 @@ public class MainActivity extends Activity {
             worker.execute(() -> {
                 try {
                     s.createDisplay(slot, targets[slot], slotWidth[slot],
-                            slotHeight[slot], slotWidth[slot] / 6);
+                            slotHeight[slot], slotDpi[slot]);
                 } catch (Exception e) {
                     message(e.toString());
                 }
@@ -268,7 +295,7 @@ public class MainActivity extends Activity {
     /** The window being looked at gets the cursor. */
     private void followGaze() {
         renderer.single = !headTracking || rotationSensor == null;
-        if (renderer.single || pressed || moving >= 0 || order.isEmpty()) return;
+        if (renderer.single || pressed || moving >= 0 || renderer.resizing || order.isEmpty()) return;
         float best = Float.MAX_VALUE;
         for (int slot : order) {
             float distance = (float) Math.hypot(wrap(renderer.angle[slot] - renderer.yaw),
@@ -341,6 +368,7 @@ public class MainActivity extends Activity {
 
     private void closeWindow(int slot) {
         stopMoving();
+        renderer.resizing = false;
         slots[slot] = null;
         order.remove(Integer.valueOf(slot));
         refreshWindows();
@@ -404,6 +432,11 @@ public class MainActivity extends Activity {
                 Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         hits.clear();
+        if (tab == KEYBOARD) {
+            drawKeyboard(canvas);
+            renderer.menu = bitmap;
+            return;
+        }
         drawToolbar(canvas);
         if (tab == APPS) drawApps(canvas);
         else drawPanel(canvas);
@@ -484,6 +517,201 @@ public class MainActivity extends Activity {
         return path;
     }
 
+    // ---------- Environments ----------
+
+    /** The panorama of a place. Called on the drawing thread. */
+    private Bitmap scenery(String name) {
+        if (name.equals("cinema")) {
+            Bitmap black = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+            black.eraseColor(0xff020203);
+            return black;
+        }
+        if (!name.equals("campfire")) {
+            Bitmap photo = asset(name, 1);
+            if (photo != null) return photo;
+        }
+        return Scenery.forest();
+    }
+
+    private Bitmap asset(String name, int sample) {
+        android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+        options.inSampleSize = sample;
+        try (java.io.InputStream in = getAssets().open("env/" + name + ".jpg")) {
+            return android.graphics.BitmapFactory.decodeStream(in, null, options);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void applyPlace(String name) {
+        for (Object[] p : PLACES) {
+            if (!p[0].equals(name)) continue;
+            place = name;
+            renderer.effect = (Integer) p[2];
+            renderer.tint = new float[]{(Float) p[3], (Float) p[4], (Float) p[5]};
+            renderer.place = name;
+        }
+    }
+
+    private String placeName() {
+        for (Object[] p : PLACES) {
+            if (p[0].equals(place)) return (String) p[1];
+        }
+        return "";
+    }
+
+    private Bitmap thumbnail(String name) {
+        Bitmap small = thumbnails.get(name);
+        if (small != null) return small;
+        Bitmap source = name.equals("campfire") ? Scenery.forest() : asset(name, 16);
+        small = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(small);
+        canvas.drawColor(0xff101218);
+        if (source != null) {
+            int side = source.getHeight() * 3 / 4;
+            int left = (source.getWidth() - side) / 2, top = (source.getHeight() - side) / 2;
+            canvas.drawBitmap(source, new android.graphics.Rect(left, top, left + side, top + side),
+                    new android.graphics.Rect(0, 0, 120, 120), new Paint(Paint.FILTER_BITMAP_FLAG));
+        }
+        if (name.equals("campfire")) canvas.drawCircle(60, 80, 16, paint(0xffff8a1f));
+        thumbnails.put(name, small);
+        return small;
+    }
+
+    private void drawPlaces(Canvas canvas) {
+        for (int i = 0; i < PLACES.length; i++) {
+            String name = (String) PLACES[i][0];
+            float cx = 1000 - (i % 5) * 180, cy = 290 + (i / 5) * 205;
+            if (name.equals(place)) canvas.drawCircle(cx, cy, 72, paint(ink));
+            drawRoundIcon(canvas, new android.graphics.drawable.BitmapDrawable(getResources(),
+                    thumbnail(name)), (int) cx, (int) cy, 65, false);
+            label(canvas, (String) PLACES[i][1], cx, cy + 108, 26);
+            hits.add(new Hit(cx - 85, cy - 75, cx + 85, cy + 120, () -> {
+                applyPlace(name);
+                getPreferences(MODE_PRIVATE).edit().putString("place", name).apply();
+                drawMenu();
+            }));
+        }
+    }
+
+    // ---------- Keyboard and voice ----------
+
+    private static final String[][] LAYOUTS = {
+            {"ضصثقفغعهخحجد", "شسيبلاتنمكطذ", "ئءؤرىةوزظأإآ"},
+            {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+            {"1234567890", "@#$&-+()/_", ".,?!:'\"%="},
+    };
+
+    private void showKeyboard() {
+        typingSlot = renderer.active;
+        typed = "";
+        showMenu(true);
+        tab = KEYBOARD;
+        drawMenu();
+    }
+
+    private void type(String text) {
+        typed += text;
+        drawMenu();
+    }
+
+    private void drawKeyboard(Canvas canvas) {
+        canvas.drawRoundRect(40, 190, 1240, 900, 50, 50, paint(panelColour));
+        canvas.drawRoundRect(80, 215, 1200, 315, 30, 30, paint(buttonColour));
+        String shown = typed.length() > 42 ? "…" + typed.substring(typed.length() - 42) : typed;
+        label(canvas, shown.isEmpty() ? "اكتب هنا" : shown, 640, 280, 40,
+                shown.isEmpty() ? muted : ink);
+        for (int row = 0; row < 3; row++) {
+            String letters = LAYOUTS[language][row];
+            float width = 1120f / letters.length(), top = 345 + row * 120;
+            for (int i = 0; i < letters.length(); i++) {
+                String key = letters.substring(i, i + 1);
+                // Arabic starts from the right
+                float left = language == 0 ? 1200 - (i + 1) * width : 80 + i * width;
+                canvas.drawRoundRect(left + 4, top, left + width - 4, top + 105, 18, 18,
+                        paint(buttonColour));
+                label(canvas, key, left + width / 2, top + 68, 44);
+                hits.add(new Hit(left, top, left + width, top + 110, () -> type(key)));
+            }
+        }
+        button(canvas, language == 0 ? "EN" : language == 1 ? "123" : "ع", 80, 715, 260, 805,
+                false, () -> {
+                    language = (language + 1) % 3;
+                    drawMenu();
+                });
+        button(canvas, "فراغ", 280, 715, 900, 805, false, () -> type(" "));
+        button(canvas, "مسح", 920, 715, 1200, 805, false, () -> {
+            if (!typed.isEmpty()) typed = typed.substring(0, typed.length() - 1);
+            drawMenu();
+        });
+        button(canvas, "إغلاق", 80, 820, 340, 885, false, () -> closeKeyboard());
+        button(canvas, "اكتب بالتطبيق", 360, 820, 880, 885, true, () -> submit(false));
+        button(canvas, "إدخال", 900, 820, 1200, 885, false, () -> submit(true));
+    }
+
+    private void closeKeyboard() {
+        showMenu(false);
+        if (slots[typingSlot] != null) renderer.active = typingSlot;
+    }
+
+    private void submit(boolean enter) {
+        closeKeyboard();
+        paste(typingSlot, typed, enter);
+    }
+
+    /** Pasting works for Arabic too, unlike typing key by key. */
+    private void paste(int slot, String text, boolean enter) {
+        if (slots[slot] == null) return;
+        if (!text.isEmpty()) {
+            getSystemService(android.content.ClipboardManager.class)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("vr", text));
+        }
+        send(s -> {
+            if (!text.isEmpty()) s.key(slot, KeyEvent.KEYCODE_PASTE);
+            if (enter) s.key(slot, KeyEvent.KEYCODE_ENTER);
+        });
+    }
+
+    private void listen() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            message("طلّع التلفون ووافق على إذن المايك، وبعدين اضغط المايك مرة ثانية");
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 2);
+            return;
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+            message("تلفونك ما بيه خدمة تعرّف على الصوت");
+            return;
+        }
+        int slot = renderer.active;
+        if (recognizer != null) recognizer.destroy();
+        recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+        recognizer.setRecognitionListener(new android.speech.RecognitionListener() {
+            @Override public void onResults(Bundle results) {
+                List<String> heard = results.getStringArrayList(
+                        android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                if (heard != null && !heard.isEmpty()) paste(slot, heard.get(0), false);
+            }
+            @Override public void onError(int error) {
+                message("ما سمعتك (" + error + ")");
+            }
+            @Override public void onReadyForSpeech(Bundle params) {
+                message("تكلّم هسه");
+            }
+            @Override public void onBeginningOfSpeech() { }
+            @Override public void onRmsChanged(float level) { }
+            @Override public void onBufferReceived(byte[] buffer) { }
+            @Override public void onEndOfSpeech() { }
+            @Override public void onPartialResults(Bundle partial) { }
+            @Override public void onEvent(int type, Bundle params) { }
+        });
+        recognizer.startListening(new Intent(
+                android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar-IQ"));
+    }
+
     private void drawScreenPanel(Canvas canvas) {
         String[] names = {"مسطّحة", "انحناء خفيف", "انحناء كبير", "تلقائي"};
         float[] dips = {0, 5, 10, 7};
@@ -558,7 +786,7 @@ public class MainActivity extends Activity {
             // First app is on the right
             float cx = top ? 640 + (2 - i) * 180 : 640 + (1.5f - (i - 5)) * 180;
             float cy = top ? 330 : 560;
-            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), (int) cx, (int) cy, 68);
+            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), (int) cx, (int) cy, 68, true);
             String name = label(info);
             if (name.length() > 13) name = name.substring(0, 12) + "…";
             label(canvas, name, cx, cy + 112, 30);
@@ -582,14 +810,7 @@ public class MainActivity extends Activity {
         if (tab == SCREEN) {
             drawScreenPanel(canvas);
         } else if (tab == PLACE) {
-            label(canvas, "المكان: غابة ليلية", 640, 290, 46);
-            button(canvas, renderer.rain ? "المطر: شغال" : "المطر: طافي",
-                    380, 360, 900, 460, renderer.rain, () -> {
-                        renderer.rain = !renderer.rain;
-                        getPreferences(MODE_PRIVATE).edit()
-                                .putBoolean("rain", renderer.rain).apply();
-                        drawMenu();
-                    });
+            drawPlaces(canvas);
         } else if (tab == CONTROL) {
             drawControlPanel(canvas);
         } else if (tab == SETTINGS) {
@@ -860,7 +1081,7 @@ public class MainActivity extends Activity {
         String[] curves = {"مسطّحة", "انحناء خفيف", "انحناء كبير", "تلقائي"};
         String[] names = {"البيئات", "التحكم", "النظارة", "الشاشات", "الصوت",
                 "الحرارة والبطارية", "الاختصارات", "معلومات الجهاز"};
-        String[] values = {"غابة ليلية", headPointer ? "الرأس" : touchOn ? "اللمس" : "يد التحكم",
+        String[] values = {placeName(), headPointer ? "الرأس" : touchOn ? "اللمس" : "يد التحكم",
                 "VR Box", curves[curve], "", "", "", android.os.Build.MODEL};
         int[] targets = {PLACE, CONTROL, LENS, SCREEN, SOUND, HEAT, SHORTCUTS, DEVICE};
         for (int i = 0; i < names.length; i++) {
@@ -944,7 +1165,7 @@ public class MainActivity extends Activity {
     private void loadSettings() {
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
         for (int i = 0; i < lens.length; i++) lens[i] = saved.getInt(KEYS[i], DEFAULTS[i]);
-        renderer.rain = saved.getBoolean("rain", true);
+        applyPlace(saved.getString("place", "campfire"));
         curve = saved.getInt("curve", 0);
         brightness = saved.getInt("brightness", 0);
         renderer.depth = saved.getBoolean("depth", true);
@@ -983,7 +1204,7 @@ public class MainActivity extends Activity {
             if (!renderer.aimed) anchorX = -1;
             return;
         }
-        float x = renderer.cursorX, y = renderer.cursorY;
+        float x = renderer.yaw, y = renderer.pitch;
         long now = android.os.SystemClock.uptimeMillis();
         if (anchorX < 0 || Math.hypot(x - anchorX, y - anchorY) > (dwelled ? 0.06 : 0.03)) {
             anchorX = x;
@@ -992,9 +1213,7 @@ public class MainActivity extends Activity {
             dwelled = false;
         } else if (!dwelled && now - anchorTime >= dwell * 100L) {
             dwelled = true;
-            pressed = true;
-            pressX = x;
-            pressY = y;
+            press();
             release();
         }
     }
@@ -1032,7 +1251,8 @@ public class MainActivity extends Activity {
         change(1, amount);
     }
 
-    private void drawRoundIcon(Canvas canvas, Drawable icon, int cx, int cy, int radius) {
+    private void drawRoundIcon(Canvas canvas, Drawable icon, int cx, int cy, int radius,
+                              boolean app) {
         int size = radius * 2;
         Bitmap square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas inner = new Canvas(square);
@@ -1047,7 +1267,7 @@ public class MainActivity extends Activity {
                 layer.draw(inner);
             }
         } else {
-            int margin = size / 10;
+            int margin = app ? size / 10 : 0;
             icon.setBounds(margin, margin, size - margin, size - margin);
             icon.draw(inner);
         }
@@ -1061,39 +1281,181 @@ public class MainActivity extends Activity {
         canvas.drawCircle(cx, cy, radius, paint);
     }
 
-    /** The strip under a running app. */
-    private static final String[] BAR =
-            {"رجوع", "−", "+", "حرّك", "رتّب أمامي", "إغلاق", "القائمة"};
-
+    /** The strip under a running app, and the handle to move or close it. */
     private void drawBar() {
-        Bitmap bitmap = Bitmap.createBitmap(1280, 120, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = Bitmap.createBitmap(1280, 173, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawRoundRect(0, 0, 1280, 120, 60, 60, paint(panelColour));
-        float w = 1280f / BAR.length;
         if (moving >= 0) {
-            label(canvas, "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 76, 40);
-        } else {
-            for (int i = 0; i < BAR.length; i++) label(canvas, BAR[i], w * i + w / 2, 76, 32);
+            canvas.drawRoundRect(140, 0, 1140, 104, 52, 52, paint(panelColour));
+            label(canvas, "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 66, 36);
+            renderer.bar = bitmap;
+            return;
         }
+        canvas.drawRoundRect(170, 0, 1110, 104, 52, 52, paint(panelColour));
+        Paint p = outline(ink);
+        // Left to right: bottom, down, up, top, settings, keyboard, voice, search, back
+        for (int i = 0; i < 9; i++) {
+            float x = 240 + i * 100, y = 52;
+            switch (i) {
+                case 0:
+                case 1:
+                    canvas.drawLine(x - 18, y - 10, x, y + 8, p);
+                    canvas.drawLine(x, y + 8, x + 18, y - 10, p);
+                    if (i == 0) canvas.drawLine(x - 18, y + 22, x + 18, y + 22, p);
+                    break;
+                case 2:
+                case 3:
+                    canvas.drawLine(x - 18, y + 10, x, y - 8, p);
+                    canvas.drawLine(x, y - 8, x + 18, y + 10, p);
+                    if (i == 3) canvas.drawLine(x - 18, y - 22, x + 18, y - 22, p);
+                    break;
+                case 4:
+                    drawSymbol(canvas, SETTINGS, x, y, ink);
+                    break;
+                case 5:
+                    canvas.drawRoundRect(x - 28, y - 18, x + 28, y + 18, 8, 8, p);
+                    canvas.drawLine(x - 14, y + 7, x + 14, y + 7, p);
+                    for (int k = -1; k <= 1; k++) canvas.drawPoint(x + k * 14, y - 6, p);
+                    break;
+                case 6:
+                    canvas.drawRoundRect(x - 10, y - 26, x + 10, y + 6, 10, 10, p);
+                    canvas.drawArc(x - 20, y - 18, x + 20, y + 16, 0, 180, false, p);
+                    canvas.drawLine(x, y + 16, x, y + 28, p);
+                    break;
+                case 7:
+                    canvas.drawCircle(x - 4, y - 4, 18, p);
+                    canvas.drawLine(x + 9, y + 9, x + 24, y + 24, p);
+                    break;
+                default:
+                    canvas.drawLine(x - 8, y - 18, x + 10, y, p);
+                    canvas.drawLine(x + 10, y, x - 8, y + 18, p);
+            }
+        }
+        canvas.drawCircle(430, 143, 20, paint(0xcc1c2030));
+        Paint cross = outline(Color.WHITE);
+        cross.setStrokeWidth(4);
+        canvas.drawLine(423, 136, 437, 150, cross);
+        canvas.drawLine(437, 136, 423, 150, cross);
+        canvas.drawRoundRect(500, 135, 850, 151, 8, 8, paint(Color.WHITE));
         renderer.bar = bitmap;
     }
 
-    private void clickBar(float x) {
-        switch (Math.min(6, (int) (x * 7))) {
-            case 0: appBack(); break;
-            case 1: zoom(-5); break;
-            case 2: zoom(5); break;
-            case 3: startMoving(); break;
-            case 4: gather(); break;
-            case 5: closeWindow(renderer.active); break;
-            default: showMenu(true);
+    /** x and y are parts of the bar picture. */
+    private void clickBar(float x, float y) {
+        float px = x * 1280;
+        if (y > 0.65f) {
+            if (px >= 390 && px <= 470) closeWindow(renderer.active);
+            else if (px > 480 && px < 880) startMoving();
+            return;
         }
+        if (px < 190 || px >= 1090) return;
+        switch ((int) ((px - 190) / 100)) {
+            case 0: scroll(true, 6); break;
+            case 1: scroll(true, 1); break;
+            case 2: scroll(false, 1); break;
+            case 3: scroll(false, 6); break;
+            case 4:
+                showMenu(true);
+                show(SETTINGS, 0);
+                break;
+            case 5: showKeyboard(); break;
+            case 6: listen(); break;
+            case 7:
+                int slot = renderer.active;
+                send(s -> s.key(slot, KeyEvent.KEYCODE_SEARCH));
+                showKeyboard();
+                break;
+            default: appBack();
+        }
+    }
+
+    private void scroll(boolean down, int times) {
+        int slot = renderer.active;
+        int x = slotWidth[slot] / 2;
+        int from = slotHeight[slot] * (down ? 3 : 1) / 4;
+        int to = slotHeight[slot] * (down ? 1 : 3) / 4;
+        send(s -> {
+            for (int i = 0; i < times; i++) s.swipe(slot, x, from, x, to, times == 1 ? 350 : 80);
+        });
+    }
+
+    // ---------- Resizing ----------
+
+    /** A press just outside the window grabs that edge or corner. */
+    private boolean grabEdge() {
+        int slot = renderer.active;
+        if (renderer.showMenu || slots[slot] == null) return false;
+        float x = renderer.cursorX, y = renderer.cursorY;
+        float below = 1f + VrRenderer.BAR_TOP / renderer.high[slot];
+        if (y >= below) return false;  // that is the bar
+        resizeX = x < 0f || x > 1f;
+        resizeY = y < 0f || y > 1f;
+        if (!resizeX && !resizeY) return false;
+        grabX = Math.abs(x - 0.5f);
+        grabY = Math.abs(y - 0.5f);
+        startWide = renderer.wide[slot];
+        startHigh = renderer.high[slot];
+        renderer.resizing = true;
+        return true;
+    }
+
+    private static float limit(float size) {
+        return Math.max(0.5f, Math.min(1.8f, size));
+    }
+
+    private void resizeStep() {
+        int slot = renderer.active;
+        float wide = renderer.wide[slot], high = renderer.high[slot];
+        float x = renderer.cursorX - 0.5f, y = renderer.cursorY - 0.5f;
+        float newWide = wide, newHigh = high;
+        if (resizeX && resizeY) {  // corner: bigger or smaller, same shape
+            float k = (Math.abs(x) / grabX + Math.abs(y) / grabY) / 2;
+            k = Math.max(k, Math.max(0.5f / wide, 0.5f / high));
+            k = Math.min(k, Math.min(1.8f / wide, 1.8f / high));
+            newWide = wide * k;
+            newHigh = high * k;
+        } else if (resizeX) {
+            newWide = limit(wide * Math.abs(x) / grabX);
+        } else {
+            newHigh = limit(high * Math.abs(y) / grabY);
+        }
+        renderer.wide[slot] = newWide;
+        renderer.high[slot] = newHigh;
+        // The cursor stays where it was in the room
+        renderer.cursorX = 0.5f + x * wide / newWide;
+        renderer.cursorY = 0.5f + y * high / newHigh;
+    }
+
+    private boolean resized() {
+        int slot = renderer.active;
+        return Math.abs(renderer.wide[slot] - startWide) > 0.03f
+                || Math.abs(renderer.high[slot] - startHigh) > 0.03f;
+    }
+
+    private void endResize() {
+        if (!renderer.resizing) return;
+        renderer.resizing = false;
+        int slot = renderer.active;
+        renderer.clampCursor(false);
+        // A side changes the shape, so the app gets a new screen size to fill it
+        if (resizeX == resizeY || slots[slot] == null) return;
+        int w = Math.round(slotWidth[slot] * renderer.wide[slot] / startWide / 2) * 2;
+        int h = Math.round(slotHeight[slot] * renderer.high[slot] / startHigh / 2) * 2;
+        w = Math.max(360, Math.min(2560, w));
+        h = Math.max(360, Math.min(2560, h));
+        slotWidth[slot] = w;
+        slotHeight[slot] = h;
+        renderer.setBufferSize(slot, w, h);
+        int newWidth = w, newHeight = h, dpi = slotDpi[slot];
+        send(s -> s.resize(slot, newWidth, newHeight, dpi));
     }
 
     private void showMenu(boolean show) {
         renderer.showMenu = show;
-        renderer.cursorY = Math.min(1f, renderer.cursorY);
+        renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX));
+        renderer.cursorY = Math.max(0f, Math.min(1f, renderer.cursorY));
         stopMoving();
+        endResize();
         anchorX = -1;
         if (show) {
             tab = APPS;
@@ -1161,6 +1523,14 @@ public class MainActivity extends Activity {
     };
 
     private void press() {
+        // A click also puts down a window that is being moved or resized
+        if (moving >= 0 || renderer.resizing) {
+            stopMoving();
+            endResize();
+            swallow = true;
+            return;
+        }
+        if (grabEdge()) return;
         pressed = true;
         pressX = renderer.cursorX;
         pressY = renderer.cursorY;
@@ -1170,12 +1540,17 @@ public class MainActivity extends Activity {
 
     private void release() {
         handler.removeCallbacks(longPress);
-        if (!pressed) return;
-        pressed = false;
-        if (moving >= 0) {  // this click puts the window down
-            stopMoving();
+        if (swallow) {
+            swallow = false;
             return;
         }
+        if (renderer.resizing) {
+            // Held and dragged: finished. A short click: keep going until the next one
+            if (resized()) endResize();
+            return;
+        }
+        if (!pressed) return;
+        pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
 
         if (renderer.showMenu) {
@@ -1190,10 +1565,13 @@ public class MainActivity extends Activity {
         }
         int slot = renderer.active;
         if (slots[slot] == null) return;
-        if (y > 1f) {
-            clickBar(x);
+        float high = renderer.high[slot];
+        if (y > 1f + VrRenderer.BAR_TOP / high) {
+            clickBar((x - 0.5f) * renderer.wide[slot] + 0.5f,
+                    ((y - 1f) * high - VrRenderer.BAR_TOP) / VrRenderer.BAR_HEIGHT);
             return;
         }
+        if (y > 1f) return;
         int x1 = (int) (pressX * slotWidth[slot]);
         int y1 = (int) (Math.min(1f, pressY) * slotHeight[slot]);
         int x2 = (int) (x * slotWidth[slot]);
@@ -1236,6 +1614,8 @@ public class MainActivity extends Activity {
         int w = sizes[clarity][0], h = sizes[clarity][1];
         slotWidth[slot] = w;
         slotHeight[slot] = h;
+        slotDpi[slot] = w / 6;
+        renderer.wide[slot] = renderer.high[slot] = 1f;
         renderer.setBufferSize(slot, w, h);
         send(s -> {
             if (replace) s.close(slot);
@@ -1260,7 +1640,9 @@ public class MainActivity extends Activity {
     }
 
     private void back() {
-        if (!renderer.showMenu) {
+        if (tab == KEYBOARD && renderer.showMenu) {
+            closeKeyboard();
+        } else if (!renderer.showMenu) {
             if (order.isEmpty()) showMenu(true);
             else appBack();
         } else if (tab >= SOUND) {
@@ -1275,8 +1657,10 @@ public class MainActivity extends Activity {
     }
 
     private void move(float dx, float dy) {
-        renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX + dx));
-        renderer.cursorY = Math.max(0f, Math.min(renderer.showMenu ? 1f : 1.15f, renderer.cursorY + dy));
+        renderer.cursorX += dx;
+        renderer.cursorY += dy;
+        renderer.clampCursor(renderer.resizing);
+        if (renderer.resizing) resizeStep();
     }
 
     private void message(String text) {
@@ -1290,6 +1674,7 @@ public class MainActivity extends Activity {
             if (Math.abs(stickX) > 0.15f || Math.abs(stickY) > 0.15f) {
                 move(stickX * 0.012f * padSpeed / 80, stickY * 0.018f * padSpeed / 80);
             }
+            if (renderer.resizing && renderer.gaze) resizeStep();
             dwellStep();
             handler.postDelayed(this, 16);
         }
@@ -1342,6 +1727,8 @@ public class MainActivity extends Activity {
                 // A drag only moves the cursor; a tap clicks
                 if (touchTravel < 20) release();
                 else {
+                    swallow = false;
+                    endResize();
                     pressed = false;
                     handler.removeCallbacks(longPress);
                 }
