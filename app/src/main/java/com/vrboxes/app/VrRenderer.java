@@ -141,7 +141,16 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private Bitmap uploadedMenu, uploadedBar;
     private int width, height;
     private int lensProgram, frameBuffer, frameTexture;
-    private int sceneProgram, sceneTexture;
+    private final World world = new World();
+    // A small soft copy of what is behind the panels, for the frosted glass
+    private static final int SOFT = 6;
+    private int glassProgram, softBuffer, softTexture, softWidth, softHeight;
+    private volatile long flashAt;
+
+    /** Lightning. */
+    void flash() {
+        flashAt = android.os.SystemClock.uptimeMillis();
+    }
     private final long started = System.nanoTime();
 
     VrRenderer(Consumer<Surface[]> onSurfaces, Function<String, Bitmap> scenery) {
@@ -191,39 +200,24 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 + "if (abs(src.x) > 1.0 || abs(src.y) > 1.0) gl_FragColor = vec4(0.0,0.0,0.0,1.0);"
                 + "else gl_FragColor = texture2D(s, src * 0.5 + 0.5); }");
 
-        // 360 photo around the viewer, with weather drawn over it
-        sceneProgram = program(
-                "precision highp float; uniform sampler2D s; varying vec2 pos;"
-                + "uniform vec2 head; uniform float time; uniform float effect;"
-                + "uniform float tall; uniform vec3 tint;"
-                + "float hash(vec2 g){ return fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453); }"
-                + "void main(){ vec3 d = normalize(vec3(pos.x * 0.7, pos.y * 0.7 * tall, -1.0));"
-                + "float up = d.y * cos(head.y) - d.z * sin(head.y);"
-                + "float ahead = -d.z * cos(head.y) - d.y * sin(head.y);"
-                + "float u = 0.5 + (atan(d.x, ahead) + head.x) / 6.28318;"
-                + "float v = 0.5 - asin(clamp(up, -1.0, 1.0)) / 3.14159;"
-                + "vec3 c = texture2D(s, vec2(u, v)).rgb * tint;"
-                // 1 rain, 2 snow, 3 sandstorm, 4 thunderstorm, 5 camp fire in rain
-                + "if (effect == 1.0 || effect >= 4.0) {"
-                + "float column = floor(fract(u) * 1400.0);"
-                + "float r = hash(vec2(column, 1.0));"
-                + "float drop = fract(v * 10.0 - time * (1.6 + r) + r * 17.0);"
-                + "if (r > 0.72 && drop < 0.12) c += vec3(0.16, 0.19, 0.25) * (drop / 0.12); }"
-                + "if (effect == 2.0) { vec2 g = vec2(fract(u) * 360.0, v * 180.0 - time * 2.0);"
-                + "if (hash(floor(g)) > 0.93 && length(fract(g) - 0.5) < 0.2) c += 0.6; }"
-                + "if (effect == 3.0) { float n = hash(floor(vec2(fract(u) * 90.0 - time * 14.0, v * 500.0)));"
-                + "c = mix(c, vec3(0.78, 0.55, 0.3), 0.45) + 0.08 * n; }"
-                + "if (effect == 4.0) c += 0.45 * step(0.975, hash(vec2(floor(time * 7.0), 3.0)));"
-                + "if (effect == 5.0) { vec2 f = vec2((fract(u) - 0.5) * 2.0, v - 0.68);"
-                + "float glow = exp(-38.0 * dot(f, f));"
-                + "c += vec3(1.0, 0.42, 0.08) * glow * (0.85 + 0.15 * sin(time * 11.0) * sin(time * 7.3)); }"
-                + "gl_FragColor = vec4(c, 1.0); }");
-        int[] scene = new int[1];
-        GLES20.glGenTextures(1, scene, 0);
-        sceneTexture = scene[0];
-        setup(GLES20.GL_TEXTURE_2D, sceneTexture);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
-                GLES20.GL_REPEAT);
+        // Panels look like frosted glass wherever their picture is see-through
+        glassProgram = program(
+                "precision mediump float; uniform sampler2D s; uniform sampler2D soft;"
+                + "uniform vec2 area; varying vec2 uv;"
+                + "void main(){ vec4 top = texture2D(s, uv);"
+                + "float mask = smoothstep(0.03, 0.3, top.a);"
+                + "if (mask <= 0.0) { gl_FragColor = top; return; }"
+                + "highp vec2 at = gl_FragCoord.xy / area; vec2 px = 1.0 / area * 6.0;"
+                + "vec3 b = texture2D(soft, at).rgb * 2.0;"
+                + "for (int i = 0; i < 6; i++) { float a = float(i) * 1.0472;"
+                + "vec2 d = vec2(cos(a), sin(a));"
+                + "b += texture2D(soft, at + d * px * 1.6).rgb;"
+                + "b += texture2D(soft, at + vec2(d.y, -d.x) * px * 3.4 + d * px * 0.9).rgb; }"
+                + "b /= 14.0;"
+                + "float grey = dot(b, vec3(0.299, 0.587, 0.114));"
+                + "b = clamp(mix(vec3(grey), b, 1.5) * 1.05 + 0.03, 0.0, 1.0);"
+                + "gl_FragColor = vec4(top.rgb + b * (1.0 - top.a) * mask, max(top.a, mask)); }");
+        world.create();
         drawnPlace = null;
 
         int[] ids = new int[2];
@@ -265,6 +259,19 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameBuffer);
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
                 GLES20.GL_TEXTURE_2D, frameTexture, 0);
+
+        softWidth = Math.max(16, w / 2 / SOFT);
+        softHeight = Math.max(16, h / SOFT);
+        GLES20.glGenTextures(1, ids, 0);
+        softTexture = ids[0];
+        setup(GLES20.GL_TEXTURE_2D, softTexture);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, softWidth, softHeight, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        GLES20.glGenFramebuffers(1, ids, 0);
+        softBuffer = ids[0];
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, softBuffer);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, softTexture, 0);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
     }
 
@@ -290,8 +297,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         String wanted = place;
         if (!wanted.equals(drawnPlace)) {
             Bitmap picture = scenery.apply(wanted);
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sceneTexture);
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, picture, 0);
+            world.load(picture);
             picture.recycle();
             drawnPlace = wanted;
         }
@@ -334,51 +340,60 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int windowShift = depth ? side * (int) (eye * 0.010f) : 0;
         int menuShift = depth ? side * (int) (eye * 0.022f) : 0;
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameBuffer);
-        viewport(0, 0, eye, height);
-        GLES20.glUseProgram(sceneProgram);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(sceneProgram, "head"), yaw, pitch);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "time"),
-                (System.nanoTime() - started) / 1000000L % 100000L / 1000f);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "effect"), effect);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(sceneProgram, "tall"),
-                (float) height / eye);
+        float time = (System.nanoTime() - started) / 1000000L % 1000000L / 1000f;
+        long since = android.os.SystemClock.uptimeMillis() - flashAt;
+        // two quick blinks, like real lightning
+        float flash = since < 500 ? (since < 90 || (since > 160 && since < 230) ? 1f
+                : 0.35f * (500 - since) / 500f) : 0f;
+        String here = drawnPlace;
+        float tall = (float) height / eye;
         float[] colour = tint;
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(sceneProgram, "tint"),
-                colour[0], colour[1], colour[2]);
-        draw(sceneProgram, GLES20.GL_TEXTURE_2D, sceneTexture, matrix, false);
-
-        // Android bitmaps have premultiplied alpha
-        GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
 
         int current = active;
         int activeLeft = 0, activeBottom = bottom, activeWidth = screenW, activeHeight = screenH;
         int activeMiddle = centre + screenW / 2;
-        // The window in use is drawn last so it stays on top
-        for (int pass = 0; pass < WINDOWS; pass++) {
-            int i = (current + 1 + pass) % WINDOWS;
-            if (!open[i] || (single && i != current)) continue;
-            float turn = single ? 0f : wrap(angle[i] - yaw);
-            float rise = single ? 0f : tilt[i] - pitch;
-            int w = (int) (screenW * wide[i]), h = (int) (screenH * high[i]);
-            int middle = centre + screenW / 2 + (int) (turn * pixelsPerRadian) + windowShift;
-            int left = middle - w / 2;
-            int low = bottom + screenH / 2 + (int) (rise * pixelsPerRadian) - h / 2;
-            if (i == current) {
-                activeLeft = left;
-                activeBottom = low;
-                activeWidth = w;
-                activeHeight = h;
-                activeMiddle = middle;
+        float full = drawnScale;
+        for (int target = 0; target < 2; target++) {
+            boolean soft = target == 0;
+            // Without a panel on screen there is nothing to blur
+            if (soft && !showMenu && !open[current]) continue;
+            drawnScale = soft ? (float) softWidth / eye : full;
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, soft ? softBuffer : frameBuffer);
+            viewport(0, 0, eye, height);
+            world.drawSky(here, colour, yaw, pitch, tall, time, flash);
+
+            // Android bitmaps have premultiplied alpha
+            GLES20.glEnable(GLES20.GL_BLEND);
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            world.drawAir(here, yaw, pitch, tall, time, depth ? side * 0.032f : 0f,
+                    eye * drawnScale / 1.4f);
+
+            // The window in use is drawn last so it stays on top
+            for (int pass = 0; pass < WINDOWS; pass++) {
+                int i = (current + 1 + pass) % WINDOWS;
+                if (!open[i] || (single && i != current)) continue;
+                float turn = single ? 0f : wrap(angle[i] - yaw);
+                float rise = single ? 0f : tilt[i] - pitch;
+                int w = (int) (screenW * wide[i]), h = (int) (screenH * high[i]);
+                int middle = centre + screenW / 2 + (int) (turn * pixelsPerRadian) + windowShift;
+                int left = middle - w / 2;
+                int low = bottom + screenH / 2 + (int) (rise * pixelsPerRadian) - h / 2;
+                if (i == current) {
+                    activeLeft = left;
+                    activeBottom = low;
+                    activeWidth = w;
+                    activeHeight = h;
+                    activeMiddle = middle;
+                }
+                if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
+                viewport(left, low, w, h);
+                bend = appCurve;
+                draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i],
+                        videoMatrix[i], false);
+                bend = 0;
             }
-            if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
-            viewport(left, low, w, h);
-            bend = appCurve;
-            draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i],
-                    videoMatrix[i], false);
-            bend = 0;
         }
+        drawnScale = full;
 
         int boxLeft = activeLeft, boxBottom = activeBottom;
         int boxWidth = activeWidth, boxHeight = activeHeight;
@@ -391,14 +406,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     + (int) ((menuPitch - pitch) * pixelsPerRadian);
             viewport(boxLeft, boxBottom, screenW, boxHeight);
             bend = menuCurve;
-            draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
+            drawGlass(menuTexture);
             bend = 0;
             cursor = true;
         } else if (open[current]) {
             viewport(activeMiddle - screenW / 2,
                     activeBottom - (int) (screenH * (BAR_TOP + BAR_HEIGHT)),
                     screenW, (int) (screenH * BAR_HEIGHT));
-            draw(imageProgram, GLES20.GL_TEXTURE_2D, barTexture, matrix, true);
+            drawGlass(barTexture);
         }
 
         if (cursor && gaze) {
@@ -430,6 +445,17 @@ class VrRenderer implements GLSurfaceView.Renderer {
             }
         }
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    private void drawGlass(int picture) {
+        GLES20.glUseProgram(glassProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, softTexture);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(glassProgram, "soft"), 1);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(glassProgram, "area"),
+                Math.round(width / 2 * drawnScale), Math.round(height * drawnScale));
+        draw(glassProgram, GLES20.GL_TEXTURE_2D, picture, matrix, true);
     }
 
     private void line(int x, int y, int w, int h) {

@@ -22,8 +22,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pillow
+      - run: pip install pillow imageio-ffmpeg
       - run: python3 tools/fetch_env.py
+      - run: python3 tools/fetch_sounds.py
       - run: gradle :app:assembleDebug --stacktrace
       - name: Publish APK as a release
         env:

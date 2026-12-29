@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private float grabX, grabY, startWide, startHigh;
     // Typing
     private String typed = "";
-    private final Ambience ambience = new Ambience();
+    private Ambience ambience;
     private int ambienceLevel;
     private volatile boolean gameMode;
     private boolean resumed;
@@ -188,6 +188,7 @@ public class MainActivity extends Activity {
 
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        ambience = new Ambience(getAssets(), () -> renderer.flash());
         loadSettings();
         loadApps();
         drawMenu();
@@ -457,7 +458,7 @@ public class MainActivity extends Activity {
     /** A see-through panel with a light edge, like glass. */
     private void glass(Canvas canvas, float l, float t, float r, float b, float round) {
         canvas.drawRoundRect(l, t, r, b, round, round,
-                paint((panelColour & 0x00ffffff) | 0x8c000000));
+                paint(panelColour));
         Paint shine = paint(Color.WHITE);
         shine.setShader(new android.graphics.LinearGradient(0, t, 0, b,
                 new int[]{0x30ffffff, 0x08ffffff, 0x14ffffff}, new float[]{0f, 0.5f, 1f},
@@ -659,7 +660,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawKeyboard(Canvas canvas) {
-        canvas.drawRoundRect(40, 190, 1240, 900, 50, 50, paint(panelColour));
+        glass(canvas, 40, 190, 1240, 900, 64);
         canvas.drawRoundRect(80, 215, 1200, 315, 30, 30, paint(buttonColour));
         String shown = typed.length() > 42 ? "…" + typed.substring(typed.length() - 42) : typed;
         label(canvas, shown.isEmpty() ? "اكتب هنا" : shown, 640, 280, 40,
@@ -822,6 +823,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawApps(Canvas canvas) {
+        glass(canvas, 140, 200, 1140, 800, 70);
         int first = page * PER_PAGE;
         for (int i = 0; i < PER_PAGE && first + i < apps.size(); i++) {
             ResolveInfo info = apps.get(first + i);
@@ -849,7 +851,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawPanel(Canvas canvas) {
-        canvas.drawRoundRect(160, 190, 1120, 860, 50, 50, paint(panelColour));
+        glass(canvas, 160, 190, 1120, 860, 64);
         if (tab == SCREEN) {
             drawScreenPanel(canvas);
         } else if (tab == PLACE) {
@@ -1094,7 +1096,7 @@ public class MainActivity extends Activity {
     }
 
     private void applyQuality() {
-        renderer.scale = quality == 0 ? 0.7f : quality == 2 ? 1.25f : 1f;
+        renderer.scale = quality == 0 ? 0.65f : quality == 2 ? 1.1f : 0.85f;
         renderer.frameMillis = fps <= 30 ? 33 : 0;
         float wanted = fps <= 30 ? 60 : fps;
         android.view.Display display = getWindowManager().getDefaultDisplay();
@@ -1116,8 +1118,8 @@ public class MainActivity extends Activity {
         boolean light = theme == 1 || (theme == 2 && !night);
         ink = light ? 0xff10141c : Color.WHITE;
         muted = light ? 0xff8a909e : 0xff7d8499;
-        panelColour = light ? 0xd9f4f5f8 : 0xc41c2030;
-        buttonColour = light ? 0xffdfe2e9 : 0xff2c3246;
+        panelColour = light ? 0x99ffffff : 0x80141824;
+        buttonColour = light ? 0x66ffffff : 0x30ffffff;
     }
 
     private void drawList(Canvas canvas) {

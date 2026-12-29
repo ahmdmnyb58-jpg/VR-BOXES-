@@ -1,8 +1,11 @@
 package com.vrboxes.app;
 
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.media.MediaPlayer;
 
 import java.util.Random;
 
@@ -15,6 +18,32 @@ final class Ambience {
     volatile float volume = 0.5f;
     volatile boolean duck;  // quieter while an app is open
     private volatile Thread player;
+    private static final String[] FILES =
+            {"rain", "wind", "waves", "fire", "thunder", "crickets", "birds", "crowd"};
+    private static final int THUNDER = 4;
+    private final AssetManager assets;
+    private final Runnable lightning;
+
+    Ambience(AssetManager assets, Runnable lightning) {
+        this.assets = assets;
+        this.lightning = lightning;
+    }
+
+    private MediaPlayer recording(int i) {
+        try (AssetFileDescriptor file = assets.openFd("sound/" + FILES[i] + ".ogg")) {
+            MediaPlayer media = new MediaPlayer();
+            media.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME).build());
+            media.setDataSource(file.getFileDescriptor(), file.getStartOffset(),
+                    file.getLength());
+            media.setLooping(i != THUNDER);
+            media.setVolume(0, 0);
+            media.prepare();
+            return media;
+        } catch (java.io.IOException | RuntimeException e) {
+            return null;
+        }
+    }
 
     synchronized void start() {
         if (player != null) return;
@@ -113,25 +142,63 @@ final class Ambience {
         Random events = new Random();
         short[] block = new short[BLOCK * 2];
         float[] now = new float[8];
-        double time = 0, thunderAt = 4, chirpAt = 1, chirpEnd = 0, pitch = 3000;
+        double time = 0, chirpAt = 1, chirpEnd = 0, pitch = 3000;
         float level = 0, rumble = 0, rumbleLow = 0, side = 0.5f;
+        MediaPlayer[] media = new MediaPlayer[FILES.length];
+        for (int k = 0; k < media.length; k++) media[k] = recording(k);
+        float[] heard = new float[FILES.length];
+        long started = android.os.SystemClock.uptimeMillis(), strikeAt = started + 4000;
+        long boomAt = 0;
         while (player == me) {
             String place = scene;
             float[] target = mix(place);
             float wanted = volume * (duck ? 0.35f : 1f);
+
+            // lightning first, its sound a moment later
+            long clock = android.os.SystemClock.uptimeMillis();
+            if (target[THUNDER] > 0 && clock > strikeAt) {
+                strikeAt = clock + 9000 + events.nextInt(16000);
+                boomAt = clock + 700;
+                lightning.run();
+            }
+            if (boomAt != 0 && clock > boomAt) {
+                boomAt = 0;
+                if (media[THUNDER] != null) {
+                    media[THUNDER].seekTo(0);
+                    media[THUNDER].start();
+                } else {
+                    rumble = 1f;
+                }
+            }
+            boolean make = false;
+            for (int k = 0; k < FILES.length; k++) {
+                if (media[k] == null) {
+                    make |= target[k] > 0 || now[k] > 0.001f;
+                    continue;
+                }
+                heard[k] += (Math.min(1f, target[k]) - heard[k]) * 0.08f;
+                float loud = heard[k] * wanted;
+                media[k].setVolume(loud, loud);
+                if (k != THUNDER) {
+                    if (loud > 0.005f && !media[k].isPlaying()) media[k].start();
+                    else if (loud <= 0.005f && media[k].isPlaying()) media[k].pause();
+                }
+                target[k] = 0;
+            }
+            make |= rumble > 0.01f;
+            if (!make) {
+                android.os.SystemClock.sleep(46);
+                continue;
+            }
             for (int i = 0; i < BLOCK; i++) {
                 time += 1.0 / RATE;
                 for (int k = 0; k < 8; k++) now[k] += (target[k] - now[k]) * 0.00005f;
                 level += (wanted - level) * 0.0002f;
                 float l = left.next(now, time), r = right.next(now, time);
 
-                if (time > thunderAt) {
-                    thunderAt = time + 9 + events.nextInt(16);
-                    rumble = 1f;
-                }
                 rumble *= 0.999975f;
                 rumbleLow += (events.nextFloat() * 2 - 1 - rumbleLow) * 0.006f;
-                float thunder = now[4] * rumbleLow * rumble * 5f;
+                float thunder = rumbleLow * rumble * 5f;
 
                 // crickets: three short pulses, again and again
                 double beat = time % 0.9;
@@ -160,5 +227,8 @@ final class Ambience {
         }
         track.stop();
         track.release();
+        for (MediaPlayer m : media) {
+            if (m != null) m.release();
+        }
     }
 }
