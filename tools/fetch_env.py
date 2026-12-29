@@ -1,5 +1,7 @@
 """Downloads the 360 photos for the environments (Poly Haven, CC0) at build time."""
-import json, os, subprocess, urllib.request
+import json, os, urllib.request
+
+from PIL import Image
 
 # environment -> preferred asset ids, then words to search for if none exists
 WANTED = {
@@ -36,8 +38,9 @@ for name, (ids, words) in WANTED.items():
             files = json.loads(get("https://api.polyhaven.com/files/" + asset))
             with open("panorama.jpg", "wb") as out:
                 out.write(get(files["tonemapped"]["url"]))
-            subprocess.run(["convert", "panorama.jpg", "-resize", "4096x2048!", "-quality", "85",
-                            "app/src/main/assets/env/%s.jpg" % name], check=True)
+            Image.MAX_IMAGE_PIXELS = None
+            photo = Image.open("panorama.jpg").convert("RGB").resize((4096, 2048), Image.LANCZOS)
+            photo.save("app/src/main/assets/env/%s.jpg" % name, quality=85)
             chosen.append("%s=%s" % (name, asset))
             break
         except Exception as error:
