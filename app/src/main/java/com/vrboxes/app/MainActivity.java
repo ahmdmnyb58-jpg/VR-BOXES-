@@ -521,7 +521,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawToolbar(Canvas canvas) {
-        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(panelColour));
+        glass(canvas, 190, 30, 1090, 150, 60);
         // Right to left: apps, place, control, settings, screen, lens
         int[] tabs = {APPS, PLACE, CONTROL, SETTINGS, SCREEN, LENS};
         for (int i = 0; i < tabs.length; i++) {
