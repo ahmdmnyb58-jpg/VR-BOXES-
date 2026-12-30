@@ -66,6 +66,60 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private int cameraProgram, cameraTexture;
     private SurfaceTexture cameraStream;
     private final float[] cameraMatrix = new float[16];
+    // Walking about: windows hang at this distance, in metres, around the first spot
+    private static final float FAR = 1.5f;
+    volatile Motion motion;
+    volatile boolean resetSpot = true;
+    private volatile float headX, headAhead, headUp;
+    private final float[] spot = new float[3];
+    private float twist;  // between the head sensor's directions and ARCore's
+    private int motionTexture;
+    private boolean moved;  // the camera picture comes from ARCore
+
+    /** Where something hanging at these angles is seen from here: angle, tilt, size. */
+    float[] seen(float angle, float tilt) {
+        float x = (float) (FAR * Math.sin(angle)) - headX;
+        float ahead = (float) (FAR * Math.cos(angle)) - headAhead;
+        float away = Math.max(0.3f, (float) Math.hypot(x, ahead));
+        if (headX == 0 && headAhead == 0 && headUp == 0) return new float[]{angle, tilt, 1f};
+        return new float[]{(float) Math.atan2(x, ahead), (FAR * tilt - headUp) / away,
+                Math.max(0.4f, Math.min(3f, FAR / away))};
+    }
+
+    /** The opposite: the angles to store so a thing is seen in this direction. */
+    float[] placed(float angle, float tilt) {
+        float x = (float) Math.sin(angle), ahead = (float) Math.cos(angle);
+        float along = headX * x + headAhead * ahead;
+        float k = -along + (float) Math.sqrt(Math.max(0f,
+                along * along - headX * headX - headAhead * headAhead + FAR * FAR));
+        return new float[]{(float) Math.atan2(headX + k * x, headAhead + k * ahead),
+                (tilt * k + headUp) / FAR};
+    }
+
+    private void walk() {
+        Motion m = motion;
+        moved = m != null && m.update(motionTexture);
+        if (m == null || !moved) {
+            headX = headAhead = headUp = 0;
+            resetSpot = true;
+            return;
+        }
+        if (!m.tracked) return;  // keep the last place while ARCore is lost
+        float wanted = wrap(yaw - m.heading);
+        if (resetSpot) {
+            resetSpot = false;
+            System.arraycopy(m.position, 0, spot, 0, 3);
+            twist = wanted;
+        }
+        float change = wrap(wanted - twist);
+        twist = wrap(twist + (Math.abs(change) > 0.3f ? change : change * 0.05f));
+        float dx = m.position[0] - spot[0], dz = m.position[2] - spot[2];
+        float far = Math.min(1.2f, (float) Math.hypot(dx, dz));
+        double way = Math.atan2(dx, -dz) + twist;
+        headX = (float) (far * Math.sin(way));
+        headAhead = (float) (far * Math.cos(way));
+        headUp = Math.max(-0.8f, Math.min(0.8f, m.position[1] - spot[1]));
+    }
     // The tracked hand, in parts of the camera picture
     volatile float[] hand;       // 21 points
     volatile float[] handPoint;  // where the cursor should be, or null
@@ -271,6 +325,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 + "else if (turn > 1.5) q = 1.0 - p;"
                 + "else if (turn > 0.5) q = vec2(p.y, 1.0 - p.x);"
                 + "gl_FragColor = vec4(texture2D(s, (tex * vec4(q, 0.0, 1.0)).xy).rgb * k, k); }");
+        int[] room = new int[1];
+        GLES20.glGenTextures(1, room, 0);
+        motionTexture = room[0];
+        setup(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, motionTexture);
         int[] eyeOn = new int[1];
         GLES20.glGenTextures(1, eyeOn, 0);
         cameraTexture = eyeOn[0];
@@ -359,6 +417,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         }
         cameraStream.updateTexImage();
         cameraStream.getTransformMatrix(cameraMatrix);
+        walk();
         android.opengl.Matrix.setIdentityM(matrix, 0);
         String wanted = place;
         if (!wanted.equals(drawnPlace)) {
@@ -424,6 +483,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int current = active;
         int activeLeft = 0, activeBottom = bottom, activeWidth = screenW, activeHeight = screenH;
         int activeMiddle = centre + screenW / 2;
+        float activeSize = 1f;
         float full = drawnScale;
         for (int target = 0; target < 2; target++) {
             boolean soft = target == 0;
@@ -445,9 +505,11 @@ class VrRenderer implements GLSurfaceView.Renderer {
             for (int pass = 0; pass < WINDOWS; pass++) {
                 int i = (current + 1 + pass) % WINDOWS;
                 if (!open[i] || (single && i != current)) continue;
-                float turn = single ? 0f : wrap(angle[i] - yaw);
-                float rise = single ? 0f : tilt[i] - pitch;
-                int w = (int) (screenW * wide[i]), h = (int) (screenH * high[i]);
+                float[] from = single ? new float[]{0, 0, 1f} : seen(angle[i], tilt[i]);
+                float turn = single ? 0f : wrap(from[0] - yaw);
+                float rise = single ? 0f : from[1] - pitch;
+                int w = (int) (screenW * wide[i] * from[2]);
+                int h = (int) (screenH * high[i] * from[2]);
                 int middle = centre + screenW / 2 + (int) (turn * pixelsPerRadian) + windowShift;
                 int left = middle - w / 2;
                 int low = bottom + screenH / 2 + (int) (rise * pixelsPerRadian) - h / 2;
@@ -457,6 +519,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     activeWidth = w;
                     activeHeight = h;
                     activeMiddle = middle;
+                    activeSize = from[2];
                 }
                 if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
                 viewport(left, low, w, h);
@@ -472,26 +535,29 @@ class VrRenderer implements GLSurfaceView.Renderer {
         int boxWidth = activeWidth, boxHeight = activeHeight;
         boolean cursor = open[current] && !(game && !showMenu);
         if (showMenu) {
-            boxWidth = screenW;
-            boxHeight = screenW * MENU_HEIGHT / WIDTH;
-            boxLeft = centre + (int) (wrap(menuYaw - yaw) * pixelsPerRadian) + menuShift;
+            float[] from = seen(menuYaw, menuPitch);
+            boxWidth = (int) (screenW * from[2]);
+            boxHeight = (int) (screenW * MENU_HEIGHT / WIDTH * from[2]);
+            boxLeft = centre + screenW / 2 - boxWidth / 2
+                    + (int) (wrap(from[0] - yaw) * pixelsPerRadian) + menuShift;
             boxBottom = (height - boxHeight) / 2
-                    + (int) ((menuPitch - pitch) * pixelsPerRadian);
-            viewport(boxLeft, boxBottom, screenW, boxHeight);
+                    + (int) ((from[1] - pitch) * pixelsPerRadian);
+            viewport(boxLeft, boxBottom, boxWidth, boxHeight);
             bend = menuCurve;
             drawGlass(menuTexture);
             bend = 0;
             cursor = true;
         } else if (open[current]) {
-            viewport(activeMiddle - screenW / 2,
-                    activeBottom - (int) (screenH * (BAR_TOP + BAR_HEIGHT)),
-                    screenW, (int) (screenH * BAR_HEIGHT));
+            viewport(activeMiddle - (int) (screenW * activeSize) / 2,
+                    activeBottom - (int) (screenH * activeSize * (BAR_TOP + BAR_HEIGHT)),
+                    (int) (screenW * activeSize), (int) (screenH * activeSize * BAR_HEIGHT));
             drawGlass(barTexture);
         } else {
-            boxWidth = boxHeight = screenW / 8;
+            float[] from = seen(menuYaw, menuPitch);
+            boxWidth = boxHeight = (int) (screenW / 8 * from[2]);
             boxLeft = centre + screenW / 2 - boxWidth / 2
-                    + (int) (wrap(menuYaw - yaw) * pixelsPerRadian) + menuShift;
-            boxBottom = height / 2 - screenH / 3 + (int) ((menuPitch - pitch) * pixelsPerRadian);
+                    + (int) (wrap(from[0] - yaw) * pixelsPerRadian) + menuShift;
+            boxBottom = height / 2 - screenH / 3 + (int) ((from[1] - pitch) * pixelsPerRadian);
             viewport(boxLeft, boxBottom, boxWidth, boxHeight);
             drawGlass(launcherTexture);
             cursor = true;
@@ -539,10 +605,16 @@ class VrRenderer implements GLSurfaceView.Renderer {
 
     /** How much of the camera picture one eye shows, across and down. */
     private float[] fit(int eye) {
-        float view = (float) eye / height, picture = 4f / 3f;
+        float view = (float) eye / height;
+        float picture = moved ? motion.aspect : 4f / 3f;
         float x = view < picture ? view / picture : 1f;
         float y = view < picture ? 1f : picture / view;
         return new float[]{x / cameraSize, y / cameraSize};
+    }
+
+    private int turnNow() {
+        // ARCore's picture starts from the sensor, the other is already turned once
+        return moved ? (cameraTurn + 3) % 4 : cameraTurn;
     }
 
     /** The same picture for both eyes, since there is only one camera. */
@@ -550,10 +622,11 @@ class VrRenderer implements GLSurfaceView.Renderer {
         float[] fit = fit(eye);
         GLES20.glUseProgram(cameraProgram);
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(cameraProgram, "tex"), 1, false,
-                cameraMatrix, 0);
+                moved ? motion.matrix : cameraMatrix, 0);
         GLES20.glUniform2f(GLES20.glGetUniformLocation(cameraProgram, "fit"), fit[0], fit[1]);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(cameraProgram, "turn"), cameraTurn);
-        draw(cameraProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture, matrix, false);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(cameraProgram, "turn"), turnNow());
+        draw(cameraProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                moved ? motionTexture : cameraTexture, matrix, false);
     }
 
     private void drawHand(int eye) {
@@ -596,16 +669,17 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glViewport((int) left, (int) low, (int) (right - left), (int) (high - low));
         GLES20.glUseProgram(handProgram);
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(handProgram, "tex"), 1, false,
-                cameraMatrix, 0);
+                moved ? motion.matrix : cameraMatrix, 0);
         GLES20.glUniform2f(GLES20.glGetUniformLocation(handProgram, "fit"), fit[0], fit[1]);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(handProgram, "turn"), cameraTurn);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(handProgram, "turn"), turnNow());
         GLES20.glUniform2f(GLES20.glGetUniformLocation(handProgram, "area"), w, h);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(handProgram, "real"), look == 1 ? 1f : 0f);
         GLES20.glUniform4fv(GLES20.glGetUniformLocation(handProgram, "bone"), BONES.length,
                 bones, 0);
         GLES20.glUniform1fv(GLES20.glGetUniformLocation(handProgram, "thick"), BONES.length,
                 thick, 0);
-        draw(handProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture, matrix, false);
+        draw(handProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                moved ? motionTexture : cameraTexture, matrix, false);
     }
 
     private void drawGlass(int picture) {

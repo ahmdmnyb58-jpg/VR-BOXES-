@@ -54,10 +54,11 @@ class PassCamera {
     private volatile int upright;  // turn that makes the small pictures stand upright
 
     /** phone is how far the phone and the chosen view are turned, in degrees. */
-    void sensorTurn(int phone) {
+    int sensorTurn(int phone) {
         CameraCharacteristics c = about;
         Integer sensor = c == null ? null : c.get(CameraCharacteristics.SENSOR_ORIENTATION);
         upright = ((sensor == null ? 90 : sensor) - phone + 720) % 360;
+        return upright;
     }
     private int quality = 1, fps = 30, zoom = 10, light = 0, degrees = 0;
     private boolean torch;
@@ -126,7 +127,7 @@ class PassCamera {
     }
 
     /** A 320 pixel wide upright colour copy of a camera picture. */
-    private static Bitmap small(Image image, int degrees) {
+    static Bitmap small(Image image, int degrees) {
         int step = Math.max(1, image.getWidth() / 320);
         int w = image.getWidth() / step, h = image.getHeight() / step;
         boolean sideways = degrees == 90 || degrees == 270;

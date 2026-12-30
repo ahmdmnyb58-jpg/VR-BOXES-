@@ -81,6 +81,8 @@ public class MainActivity extends Activity {
     private Ambience ambience;
     private PassCamera camera;
     private HandTracker hands;
+    private Motion walking;
+    private boolean motionOn;
     private boolean handOn, handPinch, handOver, pinching;
     private int handLook, handSpeed;
     private long handSeen;
@@ -207,6 +209,7 @@ public class MainActivity extends Activity {
             updateCamera();
         });
         camera = new PassCamera(this, this::message);
+        walking = new Motion(this, this::message);
         hands = new HandTracker(this, points -> handler.post(() -> onHand(points)), this::message);
         view.setEGLContextClientVersion(2);
         view.setPreserveEGLContextOnPause(true);
@@ -259,6 +262,7 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         view.onResume();
+        updateCamera();
         WindowInsetsController insets = getWindow().getInsetsController();
         if (insets != null) {
             insets.hide(WindowInsets.Type.systemBars());
@@ -289,6 +293,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         view.onPause();
+        walking.stop();
         super.onPause();
     }
 
@@ -299,6 +304,7 @@ public class MainActivity extends Activity {
         if (service != null) Shizuku.unbindUserService(serviceArgs, connection, true);
         worker.shutdown();
         camera.quit();
+        walking.close();
         hands.quit();
         super.onDestroy();
     }
@@ -364,8 +370,9 @@ public class MainActivity extends Activity {
             renderer.yaw = yaw;
             renderer.pitch = pitch;
             if (moving >= 0) {
-                renderer.angle[moving] = renderer.yaw;
-                renderer.tilt[moving] = renderer.pitch;
+                float[] here = renderer.placed(renderer.yaw, renderer.pitch);
+                renderer.angle[moving] = here[0];
+                renderer.tilt[moving] = here[1];
             }
             followGaze();
         }
@@ -386,8 +393,9 @@ public class MainActivity extends Activity {
         if (renderer.single || pressed || moving >= 0 || renderer.resizing || order.isEmpty()) return;
         float best = Float.MAX_VALUE;
         for (int slot : order) {
-            float distance = (float) Math.hypot(wrap(renderer.angle[slot] - renderer.yaw),
-                    renderer.tilt[slot] - renderer.pitch);
+            float[] from = renderer.seen(renderer.angle[slot], renderer.tilt[slot]);
+            float distance = (float) Math.hypot(wrap(from[0] - renderer.yaw),
+                    from[1] - renderer.pitch);
             if (distance < best) {
                 best = distance;
                 renderer.active = slot;
@@ -396,8 +404,9 @@ public class MainActivity extends Activity {
     }
 
     private void place(int slot, float turn) {
-        renderer.angle[slot] = wrap(renderer.yaw + turn);
-        renderer.tilt[slot] = renderer.pitch;
+        float[] here = renderer.placed(wrap(renderer.yaw + turn), renderer.pitch);
+        renderer.angle[slot] = here[0];
+        renderer.tilt[slot] = here[1];
     }
 
     /** Puts a window where you are looking and moves others out of its way. */
@@ -420,8 +429,7 @@ public class MainActivity extends Activity {
 
     /** Everything comes back in front of you: the window in use in the middle. */
     private void gather() {
-        renderer.menuYaw = renderer.yaw;
-        renderer.menuPitch = renderer.pitch;
+        placeMenu();
         if (order.isEmpty()) return;
         int main = slots[renderer.active] != null ? renderer.active : order.get(0);
         stopMoving();
@@ -447,6 +455,12 @@ public class MainActivity extends Activity {
         }
         moving = renderer.active;
         drawBar();
+    }
+
+    private void placeMenu() {
+        float[] here = renderer.placed(renderer.yaw, renderer.pitch);
+        renderer.menuYaw = here[0];
+        renderer.menuPitch = here[1];
     }
 
     private void stopMoving() {
@@ -681,11 +695,22 @@ public class MainActivity extends Activity {
     private void updateCamera() {
         if (camera == null) return;
         boolean hand = started && handOn && cameraAllowed();
+        if (!hand) onHand(null);
+        if (started && motionOn && cameraAllowed()) {
+            // ARCore takes the camera and passes its pictures on
+            camera.hands(null);
+            camera.show(null);
+            torch = false;
+            renderer.motion = walking;
+            walking.start(hand ? hands : null);
+            return;
+        }
+        renderer.motion = null;
+        walking.stop();
         boolean wanted = hand || (started && "camera".equals(place) && cameraAllowed());
         camera.hands(hand ? hands : null);
         camera.show(wanted ? cameraTarget : null);
         if (!wanted) torch = false;
-        if (!hand) onHand(null);
     }
 
     private boolean handVisible() {
@@ -749,6 +774,7 @@ public class MainActivity extends Activity {
         handOver = saved.getBoolean("handOver", true);
         handLook = saved.getInt("handLook", 2);
         handSpeed = saved.getInt("handSpeed", 60);
+        motionOn = saved.getBoolean("motion", false);
         renderer.handOver = handOver;
         renderer.handLook = handLook;
     }
@@ -756,10 +782,11 @@ public class MainActivity extends Activity {
     private void handChanged() {
         getPreferences(MODE_PRIVATE).edit().putBoolean("hand", handOn)
                 .putBoolean("handPinch", handPinch).putBoolean("handOver", handOver)
-                .putInt("handLook", handLook).putBoolean("headPointer", headPointer).apply();
+                .putInt("handLook", handLook).putBoolean("headPointer", headPointer)
+                .putBoolean("motion", motionOn).apply();
         loadHand();
         applyGaze();
-        if (handOn && !cameraAllowed()) {
+        if ((handOn || motionOn) && !cameraAllowed()) {
             message("طلّع التلفون ووافق على إذن الكاميرا");
             requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 4);
         }
@@ -771,8 +798,8 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(code, names, results);
         if (code == 4) {
             if (!cameraAllowed()) {
-                message("بدون الكاميرا ما يشتغل تتبّع اليد");
-                handOn = handPinch = false;
+                message("بدون الكاميرا ما يشتغل التتبّع");
+                handOn = handPinch = motionOn = false;
                 forgetHand();
             }
             updateCamera();
@@ -788,7 +815,7 @@ public class MainActivity extends Activity {
 
     private void forgetHand() {
         getPreferences(MODE_PRIVATE).edit().putBoolean("hand", false)
-                .putBoolean("handPinch", false).apply();
+                .putBoolean("handPinch", false).putBoolean("motion", false).apply();
         drawMenu();
     }
 
@@ -850,6 +877,10 @@ public class MainActivity extends Activity {
                 () -> cameraSetting("camSize", Math.max(50, camSize - 5)),
                 () -> cameraSetting("camSize", Math.min(160, camSize + 5)));
         button(canvas, torch ? "طفّي الفلاش" : "الفلاش", 190, 778, 470, 850, false, () -> {
+            if (motionOn) {
+                message("الفلاش ما يشتغل ويه تتبّع الحركة");
+                return;
+            }
             if (!on) {
                 message("شغّل الكاميرا أولاً");
                 return;
@@ -860,7 +891,10 @@ public class MainActivity extends Activity {
         });
         button(canvas, "دوّر المنظر", 500, 778, 790, 850, false,
                 () -> cameraSetting("camTurn", (camTurn + 1) % 4));
-        button(canvas, "صوّر", 820, 778, 1090, 850, false, () -> camera.photo(turned()));
+        button(canvas, "صوّر", 820, 778, 1090, 850, false, () -> {
+            if (motionOn) message("التصوير ما يشتغل ويه تتبّع الحركة");
+            else camera.photo(turned());
+        });
     }
 
     private String placeName() {
@@ -1218,7 +1252,11 @@ public class MainActivity extends Activity {
             applyHead();
             drawMenu();
         });
-        option(canvas, 1, "تتبّع الحركة", false, false, null);
+        option(canvas, 1, "تتبّع الحركة", motionOn, true, () -> {
+            motionOn = !motionOn;
+            renderer.resetSpot = true;
+            handChanged();
+        });
         option(canvas, 2, "الرأس يؤشّر واليد تضغط", handPinch, true, () -> {
             handPinch = !handPinch;
             if (handPinch) handOn = headPointer = true;
@@ -1978,8 +2016,7 @@ public class MainActivity extends Activity {
         if (show) {
             tab = APPS;
             // The menu appears where you are looking; windows stay where they are
-            renderer.menuYaw = renderer.yaw;
-            renderer.menuPitch = renderer.pitch;
+            placeMenu();
             drawMenu();
         } else {
             drawBar();
@@ -2220,7 +2257,7 @@ public class MainActivity extends Activity {
             dwellStep();
             // 90 and 270 degrees are the two ways of holding the phone sideways
             renderer.cameraTurn = (turned() / 90 + camTurn) % 4;
-            camera.sensorTurn(turned() + camTurn * 90);
+            walking.upright = camera.sensorTurn(turned() + camTurn * 90);
             handler.postDelayed(this, 16);
         }
     };

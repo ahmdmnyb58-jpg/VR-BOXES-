@@ -43,6 +43,9 @@
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize" />
 
+        <!-- the app works without it; only motion tracking needs it -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
