@@ -80,6 +80,11 @@ public class MainActivity extends Activity {
     private String typed = "";
     private Ambience ambience;
     private PassCamera camera;
+    private HandTracker hands;
+    private boolean handOn, handPinch, handOver, pinching;
+    private int handLook, handSpeed;
+    private long handSeen;
+    private float[] handSmooth, pinchStart;
     private android.graphics.SurfaceTexture cameraTarget;
     private boolean started, torch;
     private int camQuality, camFps, camZoom, camLight, camSize, camTurn;
@@ -202,6 +207,7 @@ public class MainActivity extends Activity {
             updateCamera();
         });
         camera = new PassCamera(this, this::message);
+        hands = new HandTracker(this, points -> handler.post(() -> onHand(points)), this::message);
         view.setEGLContextClientVersion(2);
         view.setPreserveEGLContextOnPause(true);
         view.setRenderer(renderer);
@@ -293,6 +299,7 @@ public class MainActivity extends Activity {
         if (service != null) Shizuku.unbindUserService(serviceArgs, connection, true);
         worker.shutdown();
         camera.quit();
+        hands.quit();
         super.onDestroy();
     }
 
@@ -673,19 +680,116 @@ public class MainActivity extends Activity {
     /** The camera runs only while it is the chosen place and the app is on screen. */
     private void updateCamera() {
         if (camera == null) return;
-        boolean wanted = started && "camera".equals(place) && cameraAllowed();
+        boolean hand = started && handOn && cameraAllowed();
+        boolean wanted = hand || (started && "camera".equals(place) && cameraAllowed());
+        camera.hands(hand ? hands : null);
         camera.show(wanted ? cameraTarget : null);
         if (!wanted) torch = false;
+        if (!hand) onHand(null);
+    }
+
+    private boolean handVisible() {
+        return handOn && android.os.SystemClock.uptimeMillis() - handSeen < 400;
+    }
+
+    /** Pointing with a pinch: thumb and first finger together is a press. */
+    private void onHand(float[] p) {
+        if (p == null || !handOn || !started) {
+            renderer.hand = null;
+            renderer.handPoint = null;
+            handSmooth = null;
+            pinchStart = null;
+            if (pinching) {  // the hand left while holding: nothing is clicked
+                pinching = false;
+                pressed = false;
+                swallow = false;
+                handler.removeCallbacks(longPress);
+            }
+            return;
+        }
+        handSeen = android.os.SystemClock.uptimeMillis();
+        if (handSmooth != null) {
+            for (int i = 0; i < p.length; i++) p[i] = handSmooth[i] * 0.4f + p[i] * 0.6f;
+        }
+        handSmooth = p;
+        renderer.hand = p;
+        // the camera picture is 4 wide for 3 high
+        double palm = Math.hypot((p[18] - p[0]) * 4, (p[19] - p[1]) * 3);
+        double gap = Math.hypot((p[16] - p[8]) * 4, (p[17] - p[9]) * 3);
+        boolean pinch = gap < palm * (pinching ? 0.55 : 0.32);
+        float x = (p[8] + p[16]) / 2, y = (p[9] + p[17]) / 2;
+        // the point stays still while the fingers close, until the hand really moves
+        if (pinch && !pinching) pinchStart = new float[]{x, y};
+        if (!pinch) pinchStart = null;
+        if (pinchStart != null) {
+            if (Math.hypot(x - pinchStart[0], y - pinchStart[1]) < 0.025) {
+                x = pinchStart[0];
+                y = pinchStart[1];
+            } else {
+                pinchStart = null;
+            }
+        }
+        if (!handPinch) {
+            renderer.handPoint = new float[]{x, y};
+            renderer.poke();
+        } else {
+            renderer.handPoint = null;
+        }
+        if (pinch != pinching) {
+            pinching = pinch;
+            // wait for the screen to move the cursor under the hand before pressing
+            handler.postDelayed(pinch ? this::press : this::release, 50);
+        }
+    }
+
+    private void loadHand() {
+        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        handOn = saved.getBoolean("hand", false);
+        handPinch = saved.getBoolean("handPinch", false);
+        handOver = saved.getBoolean("handOver", true);
+        handLook = saved.getInt("handLook", 2);
+        handSpeed = saved.getInt("handSpeed", 60);
+        renderer.handOver = handOver;
+        renderer.handLook = handLook;
+    }
+
+    private void handChanged() {
+        getPreferences(MODE_PRIVATE).edit().putBoolean("hand", handOn)
+                .putBoolean("handPinch", handPinch).putBoolean("handOver", handOver)
+                .putInt("handLook", handLook).putBoolean("headPointer", headPointer).apply();
+        loadHand();
+        applyGaze();
+        if (handOn && !cameraAllowed()) {
+            message("طلّع التلفون ووافق على إذن الكاميرا");
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 4);
+        }
+        updateCamera();
+        drawMenu();
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code, names, results);
+        if (code == 4) {
+            if (!cameraAllowed()) {
+                message("بدون الكاميرا ما يشتغل تتبّع اليد");
+                handOn = handPinch = false;
+                forgetHand();
+            }
+            updateCamera();
+            return;
+        }
         if (code != 3) return;
         if (cameraAllowed()) updateCamera();
         else {
             message("الكاميرا غير مسموح بيها. تگدر تختار بيئة ثانية");
             choosePlace(getPreferences(MODE_PRIVATE).getString("before", "campfire"));
         }
+    }
+
+    private void forgetHand() {
+        getPreferences(MODE_PRIVATE).edit().putBoolean("hand", false)
+                .putBoolean("handPinch", false).apply();
+        drawMenu();
     }
 
     private int turned() {
@@ -1082,13 +1186,13 @@ public class MainActivity extends Activity {
         }
         // Right to left, as in the reference: head, touch, connected devices, hand
         String[] names = {"الرأس", "اللمس", "الأجهزة الموصولة", "اليد"};
-        boolean[] on = {headPointer, touchOn, devicesOn, false};
+        boolean[] on = {headPointer, touchOn, devicesOn, handOn};
         for (int i = 0; i < names.length; i++) {
             float right = 1090 - i * 228, left = right - 210, cx = right - 105;
             int choice = i;
-            card(canvas, names[i], left, 215, right, 385, on[i], i != 3, i == 2 ? 27 : 32,
+            card(canvas, names[i], left, 215, right, 385, on[i], true, i == 2 ? 27 : 32,
                     () -> toggleInput(choice));
-            Paint line = outline(on[i] ? Color.WHITE : i == 3 ? muted : ink);
+            Paint line = outline(on[i] ? Color.WHITE : ink);
             if (i == 0) {  // eye
                 canvas.drawOval(cx - 34, 251, cx + 34, 293, line);
                 canvas.drawCircle(cx, 272, 9, line);
@@ -1115,10 +1219,23 @@ public class MainActivity extends Activity {
             drawMenu();
         });
         option(canvas, 1, "تتبّع الحركة", false, false, null);
-        option(canvas, 2, "الرأس يؤشّر واليد تضغط", false, false, null);
-        option(canvas, 3, "اليد فوق الشاشات", false, false, null);
-        option(canvas, 4, "صورة اليد كاملة", false, false, null);
-        option(canvas, 5, "نموذج اليد الخفيف", false, false, null);
+        option(canvas, 2, "الرأس يؤشّر واليد تضغط", handPinch, true, () -> {
+            handPinch = !handPinch;
+            if (handPinch) handOn = headPointer = true;
+            handChanged();
+        });
+        option(canvas, 3, "اليد فوق الشاشات", handOver, true, () -> {
+            handOver = !handOver;
+            handChanged();
+        });
+        option(canvas, 4, "صورة اليد كاملة", handLook == 1, true, () -> {
+            handLook = handLook == 1 ? 0 : 1;
+            handChanged();
+        });
+        option(canvas, 5, "نموذج اليد الخفيف", handLook == 2, true, () -> {
+            handLook = handLook == 2 ? 0 : 2;
+            handChanged();
+        });
     }
 
     private void option(Canvas canvas, int i, String name, boolean on, boolean ready,
@@ -1135,8 +1252,8 @@ public class MainActivity extends Activity {
                 () -> tune("mouse", mouseSpeed - 10), () -> tune("mouse", mouseSpeed + 10));
         slider(canvas, 2, "حساسية يد التحكم", padSpeed + "%", padSpeed / 100f,
                 () -> tune("pad", padSpeed - 10), () -> tune("pad", padSpeed + 10));
-        label(canvas, "سرعة السحب باليد: بعدها ما مضافة", 640, 720, 34, muted);
-        label(canvas, "مدة النظر تشتغل من يكون «الرأس» مفعّل", 640, 790, 30, muted);
+        slider(canvas, 3, "سرعة السحب باليد", handSpeed + "%", handSpeed / 100f,
+                () -> tune("handSpeed", handSpeed - 10), () -> tune("handSpeed", handSpeed + 10));
     }
 
     private void slider(Canvas canvas, int i, String name, String value, float part,
@@ -1157,7 +1274,8 @@ public class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply();
         if (key.equals("dwell")) dwell = value;
         else if (key.equals("mouse")) mouseSpeed = value;
-        else padSpeed = value;
+        else if (key.equals("pad")) padSpeed = value;
+        else handSpeed = value;
         drawMenu();
     }
 
@@ -1399,6 +1517,7 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
         for (int i = 0; i < lens.length; i++) lens[i] = saved.getInt(KEYS[i], DEFAULTS[i]);
         loadCamera();
+        loadHand();
         applyPlace(saved.getString("place", "campfire"));
         curve = saved.getInt("curve", 0);
         brightness = saved.getInt("brightness", 0);
@@ -1422,6 +1541,7 @@ public class MainActivity extends Activity {
         applyQuality();
         applyTheme();
         applyHead();
+        updateCamera();
     }
 
     private void applyHead() {
@@ -1436,7 +1556,7 @@ public class MainActivity extends Activity {
 
     /** With head pointing, looking at one spot for a while clicks it. */
     private void dwellStep() {
-        if (!renderer.gaze || !renderer.aimed || dwell == 0 || pressed || moving >= 0 || gameMode) {
+        if (!renderer.gaze || handVisible() || !renderer.aimed || dwell == 0 || pressed || moving >= 0 || gameMode) {
             if (!renderer.aimed) anchorX = -1;
             return;
         }
@@ -1456,7 +1576,9 @@ public class MainActivity extends Activity {
 
     private void toggleInput(int which) {
         if (which == 3) {
-            message("التحكم باليد بعده ما مضاف");
+            handOn = !handOn;
+            if (!handOn) handPinch = false;
+            handChanged();
             return;
         }
         // Clicking needs the phone screen or a controller, so one of them stays on
@@ -1910,7 +2032,7 @@ public class MainActivity extends Activity {
 
     /** Holding still hides the menu, or brings it back in front of you. */
     private final Runnable longPress = () -> {
-        if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < (renderer.gaze ? 0.05 : 0.02)) {
+        if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < (renderer.gaze || handVisible() ? 0.05 : 0.02)) {
             pressed = false;
             showMenu(!renderer.showMenu);
             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
@@ -1976,7 +2098,8 @@ public class MainActivity extends Activity {
         int x2 = (int) (x * slotWidth[slot]);
         int y2 = (int) (y * slotHeight[slot]);
         if (Math.hypot(x - pressX, y - pressY) > 0.04) {
-            send(s -> s.swipe(slot, x1, y1, x2, y2, 250));
+            int lasts = handVisible() ? 500 - handSpeed * 4 : 250;
+            send(s -> s.swipe(slot, x1, y1, x2, y2, lasts));
         } else {
             send(s -> s.tap(slot, x2, y2));
         }
@@ -2092,11 +2215,12 @@ public class MainActivity extends Activity {
             if (Math.abs(stickX) > 0.15f || Math.abs(stickY) > 0.15f) {
                 move(stickX * 0.012f * padSpeed / 80, stickY * 0.018f * padSpeed / 80);
             }
-            if (renderer.resizing && renderer.gaze) resizeStep();
+            if (renderer.resizing && (renderer.gaze || handVisible())) resizeStep();
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
             // 90 and 270 degrees are the two ways of holding the phone sideways
             renderer.cameraTurn = (turned() / 90 + camTurn) % 4;
+            camera.sensorTurn(turned() + camTurn * 90);
             handler.postDelayed(this, 16);
         }
     };

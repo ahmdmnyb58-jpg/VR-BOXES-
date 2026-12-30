@@ -36,6 +36,11 @@ jobs:
         run: python3 tools/fetch_env.py
       - if: steps.media.outputs.cache-hit != 'true'
         run: python3 tools/fetch_sounds.py
+      # Google's hand landmark model (Apache 2.0)
+      - run: |
+          mkdir -p app/src/main/assets
+          curl -fsSL --retry 3 -o app/src/main/assets/hand_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
       - run: gradle :app:assembleDebug --stacktrace
       - name: Publish APK as a release
         env:

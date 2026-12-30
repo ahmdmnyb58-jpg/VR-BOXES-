@@ -66,6 +66,16 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private int cameraProgram, cameraTexture;
     private SurfaceTexture cameraStream;
     private final float[] cameraMatrix = new float[16];
+    // The tracked hand, in parts of the camera picture
+    volatile float[] hand;       // 21 points
+    volatile float[] handPoint;  // where the cursor should be, or null
+    volatile int handLook = 2;   // 0 nothing, 1 the real hand, 2 a light model
+    volatile boolean handOver = true;
+    private int handProgram;
+    private static final int[][] BONES = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8},
+            {5, 9}, {9, 10}, {10, 11}, {11, 12}, {9, 13}, {13, 14}, {14, 15}, {15, 16},
+            {13, 17}, {17, 18}, {18, 19}, {19, 20}, {0, 17}, {0, 9}, {0, 13}};
     volatile boolean depth = true;
     volatile boolean single;  // without head tracking only the active window shows
     // Environment: which panorama, its weather effect and its colour
@@ -241,6 +251,26 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 + "else if (turn > 1.5) q = 1.0 - p;"
                 + "else if (turn > 0.5) q = vec2(p.y, 1.0 - p.x);"
                 + "gl_FragColor = texture2D(s, (tex * vec4(q, 0.0, 1.0)).xy); }");
+        handProgram = program(
+                "#extension GL_OES_EGL_image_external : require\n"
+                + "precision highp float; uniform samplerExternalOES s; uniform mat4 tex;"
+                + "uniform vec2 fit; uniform float turn; uniform vec2 area; uniform float real;"
+                + "uniform vec4 bone[23]; uniform float thick[23];"
+                + "void main(){ vec2 at = gl_FragCoord.xy; float d = 100000.0;"
+                + "for (int i = 0; i < 23; i++) { vec2 a = at - bone[i].xy;"
+                + "vec2 b = bone[i].zw - bone[i].xy;"
+                + "float h = clamp(dot(a, b) / max(dot(b, b), 1.0), 0.0, 1.0);"
+                + "d = min(d, length(a - b * h) - thick[i]); }"
+                + "if (real < 0.5) { float k = (1.0 - smoothstep(-1.0, 1.5, d)) * 0.85;"
+                + "gl_FragColor = vec4(vec3(0.75, 1.0, 0.95) * k, k); return; }"
+                + "float k = 1.0 - smoothstep(-4.0, 3.0, d); if (k <= 0.0) discard;"
+                + "vec2 p = (at / area - 0.5) * fit;"
+                + "if (abs(p.x) > 0.5 || abs(p.y) > 0.5) discard;"
+                + "p += 0.5; vec2 q = p;"
+                + "if (turn > 2.5) q = vec2(1.0 - p.y, p.x);"
+                + "else if (turn > 1.5) q = 1.0 - p;"
+                + "else if (turn > 0.5) q = vec2(p.y, 1.0 - p.x);"
+                + "gl_FragColor = vec4(texture2D(s, (tex * vec4(q, 0.0, 1.0)).xy).rgb * k, k); }");
         int[] eyeOn = new int[1];
         GLES20.glGenTextures(1, eyeOn, 0);
         cameraTexture = eyeOn[0];
@@ -409,6 +439,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
             world.drawAir(here, yaw, pitch, tall, time, depth ? side * 0.032f : 0f,
                     eye * drawnScale / 1.4f);
+            if (!handOver) drawHand(eye);
 
             // The window in use is drawn last so it stays on top
             for (int pass = 0; pass < WINDOWS; pass++) {
@@ -466,11 +497,20 @@ class VrRenderer implements GLSurfaceView.Renderer {
             cursor = true;
         }
 
-        if (cursor && gaze) {
-            // The cursor is wherever the middle of the view meets the panel
+        if (handOver) drawHand(eye);
+
+        float[] point = handPoint;
+        if (cursor && (gaze || point != null)) {
+            // The cursor is wherever the hand, or the middle of the view, meets the panel
             int shift = showMenu ? menuShift : windowShift;
-            float x = (eye / 2f + shift - boxLeft) / boxWidth;
-            float y = 1f - (height / 2f - boxBottom) / boxHeight;
+            float atX = eye / 2f, atY = height / 2f;
+            if (point != null) {
+                float[] fit = fit(eye);
+                atX = ((point[0] - 0.5f) / fit[0] + 0.5f) * eye;
+                atY = ((0.5f - point[1]) / fit[1] + 0.5f) * height;
+            }
+            float x = (atX + shift - boxLeft) / boxWidth;
+            float y = 1f - (atY - boxBottom) / boxHeight;
             cursorX = x;
             cursorY = y;
             clampCursor(resizing);
@@ -497,18 +537,75 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
-    /** The same picture for both eyes, since there is only one camera. */
-    private void drawCamera(int eye) {
+    /** How much of the camera picture one eye shows, across and down. */
+    private float[] fit(int eye) {
         float view = (float) eye / height, picture = 4f / 3f;
         float x = view < picture ? view / picture : 1f;
         float y = view < picture ? 1f : picture / view;
+        return new float[]{x / cameraSize, y / cameraSize};
+    }
+
+    /** The same picture for both eyes, since there is only one camera. */
+    private void drawCamera(int eye) {
+        float[] fit = fit(eye);
         GLES20.glUseProgram(cameraProgram);
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(cameraProgram, "tex"), 1, false,
                 cameraMatrix, 0);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(cameraProgram, "fit"),
-                x / cameraSize, y / cameraSize);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(cameraProgram, "fit"), fit[0], fit[1]);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(cameraProgram, "turn"), cameraTurn);
         draw(cameraProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture, matrix, false);
+    }
+
+    private void drawHand(int eye) {
+        float[] points = hand;
+        int look = handLook;
+        if (points == null || look == 0) return;
+        float[] fit = fit(eye);
+        float w = eye * drawnScale, h = height * drawnScale;
+        float[] at = new float[42];
+        for (int i = 0; i < 21; i++) {
+            at[i * 2] = ((points[i * 2] - 0.5f) / fit[0] + 0.5f) * w;
+            at[i * 2 + 1] = ((0.5f - points[i * 2 + 1]) / fit[1] + 0.5f) * h;
+        }
+        float palm = (float) Math.hypot(at[18] - at[0], at[19] - at[1]);
+        float[] bones = new float[BONES.length * 4];
+        float[] thick = new float[BONES.length];
+        for (int i = 0; i < BONES.length; i++) {
+            int from = BONES[i][0], to = BONES[i][1];
+            bones[i * 4] = at[from * 2];
+            bones[i * 4 + 1] = at[from * 2 + 1];
+            bones[i * 4 + 2] = at[to * 2];
+            bones[i * 4 + 3] = at[to * 2 + 1];
+            boolean palmBone = i == 0 || i == 4 || i == 8 || i == 12 || i == 16 || i >= 20;
+            thick[i] = look == 2 ? Math.max(2f, palm * 0.03f)
+                    : palm * (palmBone ? 0.25f : i < 4 ? 0.17f : 0.13f);
+        }
+        float left = w, right = 0, low = h, high = 0;
+        for (int i = 0; i < 21; i++) {
+            left = Math.min(left, at[i * 2]);
+            right = Math.max(right, at[i * 2]);
+            low = Math.min(low, at[i * 2 + 1]);
+            high = Math.max(high, at[i * 2 + 1]);
+        }
+        float edge = palm * 0.3f + 6;
+        left = Math.max(0, left - edge);
+        low = Math.max(0, low - edge);
+        right = Math.min(w, right + edge);
+        high = Math.min(h, high + edge);
+        if (right <= left || high <= low) return;
+        GLES20.glViewport((int) left, (int) low, (int) (right - left), (int) (high - low));
+        GLES20.glUseProgram(handProgram);
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(handProgram, "tex"), 1, false,
+                cameraMatrix, 0);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(handProgram, "fit"), fit[0], fit[1]);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(handProgram, "turn"), cameraTurn);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(handProgram, "area"), w, h);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(handProgram, "real"), look == 1 ? 1f : 0f);
+        GLES20.glUniform4fv(GLES20.glGetUniformLocation(handProgram, "bone"), BONES.length,
+                bones, 0);
+        GLES20.glUniform1fv(GLES20.glGetUniformLocation(handProgram, "thick"), BONES.length,
+                thick, 0);
+        draw(handProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture, matrix, false);
     }
 
     private void drawGlass(int picture) {
