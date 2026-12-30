@@ -74,6 +74,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private final float[] spot = new float[3];
     private float twist;  // between the head sensor's directions and ARCore's
     private int motionTexture;
+    volatile boolean glassWeather = true, floorLight = true, hideBehind = true;
+    private int glowProgram;
     private boolean moved;  // the camera picture comes from ARCore
 
     /** Where something hanging at these angles is seen from here: angle, tilt, size. */
@@ -242,8 +244,30 @@ class VrRenderer implements GLSurfaceView.Renderer {
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         videoProgram = program(
                 "#extension GL_OES_EGL_image_external : require\n"
-                + "precision mediump float; uniform samplerExternalOES s; varying vec2 uv;"
-                + "void main(){ gl_FragColor = texture2D(s, uv); }");
+                + "precision highp float; uniform samplerExternalOES s; varying vec2 uv;"
+                + "varying vec2 pos; uniform vec2 box; uniform float dim; uniform float fx;"
+                + "uniform float time;"
+                + "float rnd(vec2 c){ return fract(sin(dot(c, vec2(12.99, 78.23))) * 4375.85); }"
+                + "void main(){ float r = box.y * 0.05;"
+                + "vec2 q = abs(pos) * box * 0.5 - (box * 0.5 - r);"
+                + "float a = 1.0 - smoothstep(-1.5, 0.0, length(max(q, 0.0)) - r);"
+                + "vec3 c = texture2D(s, uv).rgb;"
+                // rain runs down, snow drifts, sand blows across
+                + "if (fx > 0.5) { vec2 g = pos * vec2(box.x / box.y, 1.0) * (fx > 2.5 ? 28.0 : 11.0);"
+                + "if (fx < 1.5) g.y += time * 1.6; else if (fx < 2.5) g.y += time * 0.6;"
+                + "else g.x -= time * 9.0;"
+                + "vec2 cell = floor(g); float h = rnd(cell);"
+                + "if (h > 0.9) { vec2 d = fract(g) - vec2(0.3 + 0.4 * rnd(cell + 3.0), 0.5);"
+                + "if (fx < 1.5) d.y *= 0.65;"
+                + "float drop = 1.0 - smoothstep(0.1, 0.24, length(d));"
+                + "if (fx < 1.5) c = mix(c, c * 0.75 + vec3(0.3) * smoothstep(-0.2, 0.2, d.y - d.x), drop);"
+                + "else if (fx < 2.5) c = mix(c, vec3(0.93), drop * 0.8);"
+                + "else c = mix(c, vec3(0.75, 0.6, 0.4), drop * 0.6); } }"
+                + "gl_FragColor = vec4(c * dim * a, a); }");
+        glowProgram = program(
+                "precision mediump float; varying vec2 pos;"
+                + "void main(){ float k = max(0.0, 1.0 - length(pos)); k = k * k * 0.16;"
+                + "gl_FragColor = vec4(k * 0.85, k * 0.9, k, 0.0); }");
         imageProgram = program(
                 "precision mediump float; uniform sampler2D s; varying vec2 uv;"
                 + "void main(){ gl_FragColor = texture2D(s, uv); }");
@@ -521,8 +545,22 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     activeMiddle = middle;
                     activeSize = from[2];
                 }
-                if (Math.abs(turn) > 1.8f) continue;  // behind the viewer
+                if (hideBehind && Math.abs(turn) > 1.8f) continue;  // behind the viewer
+                if (floorLight && !"camera".equals(here)) {
+                    viewport(left - w / 6, low - h * 3 / 4, w * 4 / 3, h / 2);
+                    GLES20.glUseProgram(glowProgram);
+                    draw(glowProgram, 0, 0, matrix, false);
+                }
                 viewport(left, low, w, h);
+                GLES20.glUseProgram(videoProgram);
+                int weather = effect;
+                float fx = !glassWeather ? 0f : weather == 1 || weather == 4 || weather == 5 ? 1f
+                        : weather == 2 ? 2f : weather == 3 ? 3f : 0f;
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(videoProgram, "box"), w, h);
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(videoProgram, "dim"),
+                        showMenu ? 0.4f : 1f);
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(videoProgram, "fx"), fx);
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(videoProgram, "time"), time);
                 bend = appCurve;
                 draw(videoProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTextures[i],
                         videoMatrix[i], false);

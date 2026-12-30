@@ -89,6 +89,11 @@ public class WebActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         String command;
         switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_FORWARD:
+                if (event.getAction() == KeyEvent.ACTION_DOWN && web != null && web.canGoForward()) {
+                    web.goForward();
+                }
+                return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: command = "v.paused?v.play():v.pause()"; break;
             case KeyEvent.KEYCODE_MEDIA_REWIND: command = "v.currentTime-=10"; break;
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: command = "v.currentTime+=10"; break;
