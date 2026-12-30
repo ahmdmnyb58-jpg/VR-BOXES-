@@ -102,6 +102,14 @@ public class VrService extends IVrService.Stub {
     }
 
     @Override
+    public String launchWeb(int slot, String url) {
+        if (id(slot) < 0) return "Error: no display";
+        packages[slot] = null;  // closing the window must not stop our own app
+        return run("am start --display " + id(slot) + " --windowingMode 1 -f 0x18000000"
+                + " -n com.vrboxes.app/.WebActivity --es url " + quote(url));
+    }
+
+    @Override
     public void tap(int slot, int x, int y) {
         if (id(slot) >= 0) run("input -d " + id(slot) + " tap " + x + " " + y);
     }

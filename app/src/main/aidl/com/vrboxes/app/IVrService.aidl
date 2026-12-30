@@ -17,4 +17,5 @@ interface IVrService {
     void focus() = 9;
     void watch(boolean on) = 10;
     boolean exitRequested() = 11;
+    String launchWeb(int slot, String url) = 12;
 }

@@ -29,6 +29,9 @@ class VrRenderer implements GLSurfaceView.Renderer {
     volatile boolean showMenu = true;
     volatile float cursorX = 0.5f, cursorY = 0.5f;
     volatile Bitmap menu, bar;
+    volatile Bitmap launcher;  // the round button shown when the menu is put away
+    private int launcherTexture;
+    private Bitmap uploadedLauncher;
     static final int WINDOWS = 3;
     // Floating app windows: which exist, where they hang (radians), which has the cursor
     final boolean[] open = new boolean[WINDOWS];
@@ -89,7 +92,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
     }
     private int handleProgram;
     // Distances around a window, as parts of the normal window size
-    static final float MARGIN = 0.07f, BAR_TOP = 0.07f, BAR_HEIGHT = 0.24f;
+    static final float MARGIN = 0.07f, BAR_TOP = 0.07f, BAR_HEIGHT = 0.36f;
     private String drawnPlace;
     private final Function<String, Bitmap> scenery;
 
@@ -229,6 +232,11 @@ class VrRenderer implements GLSurfaceView.Renderer {
         setup(GLES20.GL_TEXTURE_2D, barTexture);
         uploadedMenu = null;
         uploadedBar = null;
+        int[] extra = new int[1];
+        GLES20.glGenTextures(1, extra, 0);
+        launcherTexture = extra[0];
+        setup(GLES20.GL_TEXTURE_2D, launcherTexture);
+        uploadedLauncher = null;
 
         Surface[] surfaces = new Surface[WINDOWS];
         for (int i = 0; i < WINDOWS; i++) {
@@ -308,6 +316,12 @@ class VrRenderer implements GLSurfaceView.Renderer {
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, m, 0);
             uploadedMenu = m;
         }
+        Bitmap round = launcher;
+        if (round != null && round != uploadedLauncher) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, launcherTexture);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, round, 0);
+            uploadedLauncher = round;
+        }
         Bitmap b = bar;
         if (b != null && b != uploadedBar) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, barTexture);
@@ -356,7 +370,6 @@ class VrRenderer implements GLSurfaceView.Renderer {
         for (int target = 0; target < 2; target++) {
             boolean soft = target == 0;
             // Without a panel on screen there is nothing to blur
-            if (soft && !showMenu && !open[current]) continue;
             drawnScale = soft ? (float) softWidth / eye : full;
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, soft ? softBuffer : frameBuffer);
             viewport(0, 0, eye, height);
@@ -414,6 +427,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     activeBottom - (int) (screenH * (BAR_TOP + BAR_HEIGHT)),
                     screenW, (int) (screenH * BAR_HEIGHT));
             drawGlass(barTexture);
+        } else {
+            boxWidth = boxHeight = screenW / 8;
+            boxLeft = centre + screenW / 2 - boxWidth / 2
+                    + (int) (wrap(menuYaw - yaw) * pixelsPerRadian) + menuShift;
+            boxBottom = height / 2 - screenH / 3 + (int) ((menuPitch - pitch) * pixelsPerRadian);
+            viewport(boxLeft, boxBottom, boxWidth, boxHeight);
+            drawGlass(launcherTexture);
+            cursor = true;
         }
 
         if (cursor && gaze) {
@@ -432,7 +453,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
             // Handles appear when the cursor is on an edge of the window
             boolean outside = cursorX < 0f || cursorX > 1f || cursorY < 0f
                     || (cursorY > 1f && cursorY < 1f + BAR_TOP / high[current]);
-            if (!showMenu && (resizing || outside)) {
+            if (!showMenu && open[current] && (resizing || outside)) {
                 drawHandles(boxLeft, boxBottom, boxWidth, boxHeight, screenW);
             }
             float alpha = resizing ? 1f : cursorAlpha();
