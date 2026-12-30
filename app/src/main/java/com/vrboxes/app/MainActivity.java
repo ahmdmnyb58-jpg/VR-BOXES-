@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
     private final List<Integer> order = new ArrayList<>();
     private int page;
     private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4,
-            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9, KEYBOARD = 10;
+            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9, KEYBOARD = 10, CREDITS = 11;
     private int sheet;  // page inside a settings tab
     private int quality, fps, clarity, theme;
     private int dwell, mouseSpeed, padSpeed;
@@ -1163,9 +1163,19 @@ public class MainActivity extends Activity {
                     + audio.getStreamMaxVolume(stream));
             button(canvas, "−", 340, 500, 560, 620, false, () -> volume(-1));
             button(canvas, "+", 720, 500, 940, 620, false, () -> volume(1));
+            button(canvas, "أصحاب التسجيلات", 440, 405, 840, 475, false, () -> show(CREDITS, 0));
             label(canvas, "صوت البيئة: " + ambienceLevel + "%", 640, 700, 36);
             button(canvas, "−", 340, 735, 560, 830, false, () -> ambient(-10));
             button(canvas, "+", 720, 735, 940, 830, false, () -> ambient(10));
+        } else if (tab == CREDITS) {
+            title = "تسجيلات Wikimedia Commons";
+            try (java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(getAssets().open("sound/credits.txt")))) {
+                String line;
+                while ((line = in.readLine()) != null) lines.add(line);
+            } catch (IOException e) {
+                lines.add("كل الأصوات مصنوعة بالتلفون");
+            }
         } else if (tab == HEAT) {
             title = "الحرارة والبطارية";
             Intent battery = registerReceiver(null,
@@ -1202,7 +1212,10 @@ public class MainActivity extends Activity {
             }
         }
         label(canvas, title, 640, 275, 46);
-        for (int i = 0; i < lines.size(); i++) label(canvas, lines.get(i), 640, 370 + i * 75, 36);
+        for (int i = 0; i < lines.size(); i++) {
+            boolean small = tab == CREDITS;
+            label(canvas, lines.get(i), 640, 370 + i * (small ? 56 : 75), small ? 24 : 36);
+        }
     }
 
     private void ambient(int step) {

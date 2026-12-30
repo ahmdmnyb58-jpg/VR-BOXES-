@@ -1,5 +1,5 @@
-"""Downloads real recordings (Wikimedia Commons, CC0 or public domain) at build time."""
-import json, os, subprocess, urllib.parse, urllib.request
+"""Downloads real recordings from Wikimedia Commons (free licences) at build time."""
+import html, json, os, re, subprocess, time, urllib.parse, urllib.request
 
 import imageio_ffmpeg
 
@@ -32,22 +32,29 @@ def candidates(search, words):
         "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata"})
     pages = json.loads(get("https://commons.wikimedia.org/w/api.php?" + query))
     pages = pages.get("query", {}).get("pages", {}).values()
+    print("search", search, "->", len(pages), "files")
     for page in sorted(pages, key=lambda p: p.get("index", 0)):
         title = page["title"].lower()
         info = page.get("imageinfo", [{}])[0]
         licence = info.get("extmetadata", {}).get("LicenseShortName", {}).get("value", "")
-        if not (licence.startswith("CC0") or licence == "Public domain"):
+        # free to use; CC BY ones must name their author, which the app does
+        free = (licence.startswith("CC0") or licence == "Public domain"
+                or re.match(r"CC BY(-SA)? \d", licence))
+        if not free:
             continue
         if "midi" in info.get("mime", "") or any(w in title for w in UNWANTED):
             continue
         if not any(w in title for w in words) or info.get("size", 0) > 40_000_000:
             continue
-        yield page["title"], info["url"], float(info.get("duration", 0))
+        author = info.get("extmetadata", {}).get("Artist", {}).get("value", "")
+        author = " ".join(html.unescape(re.sub("<[^>]+>", "", author)).split())[:40]
+        yield (page["title"], info["url"], float(info.get("duration", 0)),
+               "%s, %s" % (author or "unknown", licence))
 
 
 ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 os.makedirs("app/src/main/assets/sound", exist_ok=True)
-chosen = []
+chosen, credits = [], []
 for name, (searches, words) in WANTED.items():
     once = name == "thunder"
     done = False
@@ -55,11 +62,12 @@ for name, (searches, words) in WANTED.items():
         if done:
             break
         try:
+            time.sleep(1)
             found = list(candidates(search, words))
         except Exception as error:
             print(name, search, error)
             continue
-        for title, url, length in found:
+        for title, url, length, credit in found:
             if length < (4 if once else 15):
                 continue
             try:
@@ -77,12 +85,15 @@ for name, (searches, words) in WANTED.items():
                 subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", "sound.bin",
                                 "-filter_complex", chain, "-map", "[out]", "-ar", "44100",
                                 "-ac", "2", "-c:a", "libvorbis", "-q:a", "4", target], check=True)
-                chosen.append("%s=%s" % (name, title[5:]))
+                chosen.append("%s=%s (%s)" % (name, title[5:], credit))
+                credits.append("%s: %s - %s" % (name, title[5:][:34], credit))
                 done = True
                 break
             except Exception as error:
                 print(name, title, error)
     if not done:
         chosen.append("%s=made on the phone" % name)
+with open("app/src/main/assets/sound/credits.txt", "w") as out:
+    out.write("\n".join(credits))
 with open("env-list.txt", "a") as out:
-    out.write("Sounds (Wikimedia Commons, CC0 / public domain): " + "; ".join(chosen) + "\n")
+    out.write("Sounds (Wikimedia Commons, edited to loop): " + "; ".join(chosen) + "\n")
