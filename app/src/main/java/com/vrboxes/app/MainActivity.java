@@ -59,7 +59,8 @@ public class MainActivity extends Activity {
     private final List<Integer> order = new ArrayList<>();
     private int page;
     private static final int APPS = 0, PLACE = 1, CONTROL = 2, LENS = 3, SCREEN = 4,
-            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9, KEYBOARD = 10, CREDITS = 11;
+            SETTINGS = 5, SOUND = 6, HEAT = 7, SHORTCUTS = 8, DEVICE = 9, KEYBOARD = 10, CREDITS = 11,
+            CAMERA = 12;
     private int sheet;  // page inside a settings tab
     private int quality, fps, clarity, theme;
     private int dwell, mouseSpeed, padSpeed;
@@ -78,6 +79,10 @@ public class MainActivity extends Activity {
     // Typing
     private String typed = "";
     private Ambience ambience;
+    private PassCamera camera;
+    private android.graphics.SurfaceTexture cameraTarget;
+    private boolean started, torch;
+    private int camQuality, camFps, camZoom, camLight, camSize, camTurn;
     private int ambienceLevel;
     private volatile boolean gameMode;
     private boolean pinned;
@@ -105,6 +110,7 @@ public class MainActivity extends Activity {
 
     /** name, title, weather effect, colour */
     private static final Object[][] PLACES = {
+            {"camera", "الكاميرا", 0, 1f, 1f, 1f},
             {"cinema", "سينما مظلمة", 0, 1f, 1f, 1f},
             {"campfire", "نار بليلة ممطرة", 5, 1f, 1f, 1f},
             {"rainforest", "مطر بالغابة", 1, 0.75f, 0.8f, 0.85f},
@@ -191,6 +197,11 @@ public class MainActivity extends Activity {
                 return mouse(event);
             }
         };
+        renderer.onCamera = texture -> handler.post(() -> {
+            cameraTarget = texture;
+            updateCamera();
+        });
+        camera = new PassCamera(this, this::message);
         view.setEGLContextClientVersion(2);
         view.setPreserveEGLContextOnPause(true);
         view.setRenderer(renderer);
@@ -253,6 +264,8 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         ambience.start();
+        started = true;
+        updateCamera();
         if (rotationSensor != null) {
             sensors.registerListener(headListener, rotationSensor,
                     SensorManager.SENSOR_DELAY_GAME);
@@ -262,6 +275,8 @@ public class MainActivity extends Activity {
     @Override protected void onStop() {
         sensors.unregisterListener(headListener);
         ambience.stop();
+        started = false;
+        updateCamera();
         super.onStop();
     }
 
@@ -277,6 +292,7 @@ public class MainActivity extends Activity {
         Shizuku.removeRequestPermissionResultListener(permissionListener);
         if (service != null) Shizuku.unbindUserService(serviceArgs, connection, true);
         worker.shutdown();
+        camera.quit();
         super.onDestroy();
     }
 
@@ -603,7 +619,7 @@ public class MainActivity extends Activity {
 
     /** The panorama of a place. Called on the drawing thread. */
     private Bitmap scenery(String name) {
-        if (name.equals("cinema")) {
+        if (name.equals("cinema") || name.equals("camera")) {
             Bitmap black = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
             black.eraseColor(0xff020203);
             return black;
@@ -633,7 +649,114 @@ public class MainActivity extends Activity {
             renderer.tint = new float[]{(Float) p[3], (Float) p[4], (Float) p[5]};
             renderer.place = name;
             ambience.scene = name;
+            updateCamera();
         }
+    }
+
+    private void choosePlace(String name) {
+        android.content.SharedPreferences.Editor edit = getPreferences(MODE_PRIVATE).edit();
+        if (name.equals("camera") && !place.equals("camera")) edit.putString("before", place);
+        edit.putString("place", name).apply();
+        applyPlace(name);
+        if (name.equals("camera") && !cameraAllowed()) {
+            message("طلّع التلفون ووافق على إذن الكاميرا");
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, 3);
+        }
+        drawMenu();
+    }
+
+    private boolean cameraAllowed() {
+        return checkSelfPermission(android.Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** The camera runs only while it is the chosen place and the app is on screen. */
+    private void updateCamera() {
+        if (camera == null) return;
+        boolean wanted = started && "camera".equals(place) && cameraAllowed();
+        camera.show(wanted ? cameraTarget : null);
+        if (!wanted) torch = false;
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        super.onRequestPermissionsResult(code, names, results);
+        if (code != 3) return;
+        if (cameraAllowed()) updateCamera();
+        else {
+            message("الكاميرا غير مسموح بيها. تگدر تختار بيئة ثانية");
+            choosePlace(getPreferences(MODE_PRIVATE).getString("before", "campfire"));
+        }
+    }
+
+    private int turned() {
+        return getWindowManager().getDefaultDisplay().getRotation() * 90;
+    }
+
+    private void cameraIcon(Canvas canvas, float x, float y) {
+        Paint p = outline(Color.WHITE);
+        canvas.drawRoundRect(x - 30, y - 18, x + 30, y + 24, 10, 10, p);
+        canvas.drawLine(x - 12, y - 28, x + 12, y - 28, p);
+        canvas.drawCircle(x, y + 3, 12, p);
+    }
+
+    private void cameraSetting(String key, int value) {
+        getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply();
+        loadCamera();
+        drawMenu();
+    }
+
+    private void loadCamera() {
+        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
+        camQuality = saved.getInt("camQuality", 1);
+        camFps = saved.getInt("camFps", 30);
+        camZoom = saved.getInt("camZoom", 10);
+        camLight = saved.getInt("camLight", 0);
+        camSize = saved.getInt("camSize", 100);
+        camTurn = saved.getInt("camTurn", 0);
+        renderer.cameraSize = camSize / 100f;
+        camera.set(camQuality, camFps, camZoom, camLight);
+    }
+
+    private void stepper(Canvas canvas, float top, String name, Runnable less, Runnable more) {
+        button(canvas, "−", 200, top, 290, top + 72, false, less);
+        button(canvas, "+", 990, top, 1080, top + 72, false, more);
+        label(canvas, name, 640, top + 48, 34);
+    }
+
+    private void drawCamera(Canvas canvas) {
+        boolean on = place.equals("camera");
+        choices(canvas, 205, "الكاميرا", new String[]{"طافية", "شغالة"}, on ? 1 : 0, null,
+                i -> {
+                    if (i == 1) choosePlace("camera");
+                    else if (on) {
+                        choosePlace(getPreferences(MODE_PRIVATE).getString("before", "campfire"));
+                    }
+                });
+        choices(canvas, 310, "الدقة", new String[]{"واطية", "متوسطة", "عالية"}, camQuality,
+                null, i -> cameraSetting("camQuality", i));
+        choices(canvas, 415, "السرعة", new String[]{"30", "60"}, camFps == 60 ? 1 : 0, null,
+                i -> cameraSetting("camFps", i == 1 ? 60 : 30));
+        stepper(canvas, 525, "تقريب: ×" + camZoom / 10f,
+                () -> cameraSetting("camZoom", Math.max(5, camZoom - 1)),
+                () -> cameraSetting("camZoom", Math.min(40, camZoom + 1)));
+        stepper(canvas, 608, "الإضاءة: " + camLight,
+                () -> cameraSetting("camLight", Math.max(-12, camLight - 2)),
+                () -> cameraSetting("camLight", Math.min(12, camLight + 2)));
+        stepper(canvas, 691, "حجم المنظر: " + camSize + "%",
+                () -> cameraSetting("camSize", Math.max(50, camSize - 5)),
+                () -> cameraSetting("camSize", Math.min(160, camSize + 5)));
+        button(canvas, torch ? "طفّي الفلاش" : "الفلاش", 190, 778, 470, 850, false, () -> {
+            if (!on) {
+                message("شغّل الكاميرا أولاً");
+                return;
+            }
+            torch = !torch;
+            camera.torch(torch);
+            drawMenu();
+        });
+        button(canvas, "دوّر المنظر", 500, 778, 790, 850, false,
+                () -> cameraSetting("camTurn", (camTurn + 1) % 4));
+        button(canvas, "صوّر", 820, 778, 1090, 850, false, () -> camera.photo(turned()));
     }
 
     private String placeName() {
@@ -647,6 +770,7 @@ public class MainActivity extends Activity {
         Bitmap small = thumbnails.get(name);
         if (small != null) return small;
         Bitmap source = name.equals("campfire") ? Scenery.forest() : asset(name, 16);
+        if (name.equals("camera")) source = null;
         small = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(small);
         canvas.drawColor(0xff101218);
@@ -657,6 +781,7 @@ public class MainActivity extends Activity {
                     new android.graphics.Rect(0, 0, 120, 120), new Paint(Paint.FILTER_BITMAP_FLAG));
         }
         if (name.equals("campfire")) canvas.drawCircle(60, 80, 16, paint(0xffff8a1f));
+        if (name.equals("camera")) cameraIcon(canvas, 60, 60);
         thumbnails.put(name, small);
         return small;
     }
@@ -670,9 +795,7 @@ public class MainActivity extends Activity {
                     thumbnail(name)), (int) cx, (int) cy, 65, false);
             label(canvas, (String) PLACES[i][1], cx, cy + 108, 26);
             hits.add(new Hit(cx - 85, cy - 75, cx + 85, cy + 120, () -> {
-                applyPlace(name);
-                getPreferences(MODE_PRIVATE).edit().putString("place", name).apply();
-                drawMenu();
+                choosePlace(name);
             }));
         }
     }
@@ -898,6 +1021,8 @@ public class MainActivity extends Activity {
             drawControlPanel(canvas);
         } else if (tab == SETTINGS) {
             drawSettings(canvas);
+        } else if (tab == CAMERA) {
+            drawCamera(canvas);
         } else if (tab >= SOUND) {
             drawDetails(canvas);
         } else {
@@ -1110,7 +1235,7 @@ public class MainActivity extends Activity {
                     applyTheme();
                     drawMenu();
                 });
-        label(canvas, "دقة الكاميرا وسرعتها: تحتاج الكاميرا، بعدها ما مضافة", 640, 750, 30, muted);
+        button(canvas, "إعدادات الكاميرا", 440, 710, 840, 800, false, () -> show(CAMERA, 0));
     }
 
     private void preset(int choice) {
@@ -1163,22 +1288,23 @@ public class MainActivity extends Activity {
     private void drawList(Canvas canvas) {
         String[] curves = {"مسطّحة", "انحناء خفيف", "انحناء كبير", "تلقائي"};
         String[] names = {"البيئات", "التحكم", "النظارة", "الشاشات", "الصوت",
-                "الحرارة والبطارية", "الاختصارات", "معلومات الجهاز"};
+                "الحرارة والبطارية", "الاختصارات", "معلومات الجهاز", "الكاميرا"};
         String[] values = {placeName(), headPointer ? "الرأس" : touchOn ? "اللمس" : "يد التحكم",
-                "VR Box", curves[curve], "", "", "", android.os.Build.MODEL};
-        int[] targets = {PLACE, CONTROL, LENS, SCREEN, SOUND, HEAT, SHORTCUTS, DEVICE};
+                "VR Box", curves[curve], "", "", "", android.os.Build.MODEL,
+                place.equals("camera") ? "شغالة" : "طافية"};
+        int[] targets = {PLACE, CONTROL, LENS, SCREEN, SOUND, HEAT, SHORTCUTS, DEVICE, CAMERA};
         for (int i = 0; i < names.length; i++) {
-            float top = 205 + i * 68;
+            float top = 200 + i * 61;
             int target = targets[i];
-            canvas.drawRoundRect(190, top, 1090, top + 62, 20, 20, paint(buttonColour));
+            canvas.drawRoundRect(190, top, 1090, top + 55, 20, 20, paint(buttonColour));
             Paint text = paint(ink);
             text.setTextSize(32);
             text.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(names[i], 1060, top + 42, text);
+            canvas.drawText(names[i], 1060, top + 38, text);
             text.setColor(muted);
             text.setTextAlign(Paint.Align.LEFT);
-            canvas.drawText("‹  " + values[i], 220, top + 42, text);
-            hits.add(new Hit(190, top, 1090, top + 62, () -> show(target, 0)));
+            canvas.drawText("‹  " + values[i], 220, top + 38, text);
+            hits.add(new Hit(190, top, 1090, top + 55, () -> show(target, 0)));
         }
         canvas.drawRoundRect(340, 752, 940, 815, 31, 31, paint(buttonColour));
         label(canvas, "أعد الإعدادات إلى الأصل", 640, 795, 32, 0xffff453a);
@@ -1272,6 +1398,7 @@ public class MainActivity extends Activity {
     private void loadSettings() {
         android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
         for (int i = 0; i < lens.length; i++) lens[i] = saved.getInt(KEYS[i], DEFAULTS[i]);
+        loadCamera();
         applyPlace(saved.getString("place", "campfire"));
         curve = saved.getInt("curve", 0);
         brightness = saved.getInt("brightness", 0);
@@ -1968,6 +2095,8 @@ public class MainActivity extends Activity {
             if (renderer.resizing && renderer.gaze) resizeStep();
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
+            // 90 and 270 degrees are the two ways of holding the phone sideways
+            renderer.cameraTurn = (turned() / 90 + camTurn) % 4;
             handler.postDelayed(this, 16);
         }
     };

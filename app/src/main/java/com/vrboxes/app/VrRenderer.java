@@ -59,6 +59,13 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 Math.round(w * drawnScale), Math.round(h * drawnScale));
     }
     volatile int active;
+    // The real world from the camera, used instead of a panorama
+    volatile Consumer<SurfaceTexture> onCamera;
+    volatile float cameraSize = 1f;
+    volatile int cameraTurn = 1;  // quarter turns
+    private int cameraProgram, cameraTexture;
+    private SurfaceTexture cameraStream;
+    private final float[] cameraMatrix = new float[16];
     volatile boolean depth = true;
     volatile boolean single;  // without head tracking only the active window shows
     // Environment: which panorama, its weather effect and its colour
@@ -223,6 +230,25 @@ class VrRenderer implements GLSurfaceView.Renderer {
         world.create();
         drawnPlace = null;
 
+        cameraProgram = program(
+                "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float; uniform samplerExternalOES s; uniform mat4 tex;"
+                + "uniform vec2 fit; uniform float turn; varying vec2 uv;"
+                + "void main(){ vec2 p = (uv - 0.5) * fit;"
+                + "if (abs(p.x) > 0.5 || abs(p.y) > 0.5) { gl_FragColor = vec4(0.0,0.0,0.0,1.0); return; }"
+                + "p += 0.5; vec2 q = p;"
+                + "if (turn > 2.5) q = vec2(1.0 - p.y, p.x);"
+                + "else if (turn > 1.5) q = 1.0 - p;"
+                + "else if (turn > 0.5) q = vec2(p.y, 1.0 - p.x);"
+                + "gl_FragColor = texture2D(s, (tex * vec4(q, 0.0, 1.0)).xy); }");
+        int[] eyeOn = new int[1];
+        GLES20.glGenTextures(1, eyeOn, 0);
+        cameraTexture = eyeOn[0];
+        setup(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture);
+        cameraStream = new SurfaceTexture(cameraTexture);
+        Consumer<SurfaceTexture> ready = onCamera;
+        if (ready != null) ready.accept(cameraStream);
+
         int[] ids = new int[2];
         GLES20.glGenTextures(2, ids, 0);
         menuTexture = ids[0];
@@ -301,6 +327,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
             streams[i].updateTexImage();
             streams[i].getTransformMatrix(videoMatrix[i]);
         }
+        cameraStream.updateTexImage();
+        cameraStream.getTransformMatrix(cameraMatrix);
         android.opengl.Matrix.setIdentityM(matrix, 0);
         String wanted = place;
         if (!wanted.equals(drawnPlace)) {
@@ -373,7 +401,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
             drawnScale = soft ? (float) softWidth / eye : full;
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, soft ? softBuffer : frameBuffer);
             viewport(0, 0, eye, height);
-            world.drawSky(here, colour, yaw, pitch, tall, time, flash);
+            if ("camera".equals(here)) drawCamera(eye);
+            else world.drawSky(here, colour, yaw, pitch, tall, time, flash);
 
             // Android bitmaps have premultiplied alpha
             GLES20.glEnable(GLES20.GL_BLEND);
@@ -466,6 +495,20 @@ class VrRenderer implements GLSurfaceView.Renderer {
             }
         }
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    /** The same picture for both eyes, since there is only one camera. */
+    private void drawCamera(int eye) {
+        float view = (float) eye / height, picture = 4f / 3f;
+        float x = view < picture ? view / picture : 1f;
+        float y = view < picture ? 1f : picture / view;
+        GLES20.glUseProgram(cameraProgram);
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(cameraProgram, "tex"), 1, false,
+                cameraMatrix, 0);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(cameraProgram, "fit"),
+                x / cameraSize, y / cameraSize);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(cameraProgram, "turn"), cameraTurn);
+        draw(cameraProgram, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture, matrix, false);
     }
 
     private void drawGlass(int picture) {
