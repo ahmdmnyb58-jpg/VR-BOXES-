@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
     private Ambience ambience;
     private int ambienceLevel;
     private volatile boolean gameMode;
+    private boolean pinned;
     private boolean resumed;
     private float rightStick;
     private long lastScroll;
@@ -146,7 +147,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(6);
+            .daemon(false).processNameSuffix("vr").version(7);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -279,8 +280,23 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** A connected controller, mouse or keyboard only reaches the focused screen. */
+    private boolean needsFocus() {
+        if (!devicesOn) return false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device == null || device.isVirtual() || !device.isExternal()) continue;
+            if ((device.getSources() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK
+                    | InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_DPAD
+                    | InputDevice.SOURCE_KEYBOARD)
+                    & ~InputDevice.SOURCE_CLASS_BUTTON) != 0) return true;
+        }
+        return false;
+    }
+
     private final Runnable reclaim = () -> {
-        if (resumed && !gameMode && !order.isEmpty() && !hasWindowFocus() && service != null) {
+        if (resumed && !gameMode && !order.isEmpty() && !hasWindowFocus() && service != null
+                && needsFocus()) {
             send(s -> { });
         }
     };
@@ -299,8 +315,19 @@ public class MainActivity extends Activity {
                 yawCentre = yawNow;
                 needCentre = false;
             }
-            renderer.yaw = wrap(yawNow - yawCentre);
-            renderer.pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
+            float yaw = wrap(yawNow - yawCentre);
+            float pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
+            if (pinned) {  // everything keeps its place in front of the eyes
+                float turned = wrap(yaw - renderer.yaw), raised = pitch - renderer.pitch;
+                for (int i = 0; i < slots.length; i++) {
+                    renderer.angle[i] = wrap(renderer.angle[i] + turned);
+                    renderer.tilt[i] += raised;
+                }
+                renderer.menuYaw = wrap(renderer.menuYaw + turned);
+                renderer.menuPitch += raised;
+            }
+            renderer.yaw = yaw;
+            renderer.pitch = pitch;
             if (moving >= 0) {
                 renderer.angle[moving] = renderer.yaw;
                 renderer.tilt[moving] = renderer.pitch;
@@ -458,7 +485,7 @@ public class MainActivity extends Activity {
     /** A see-through panel with a light edge, like glass. */
     private void glass(Canvas canvas, float l, float t, float r, float b, float round) {
         canvas.drawRoundRect(l, t, r, b, round, round,
-                paint(panelColour));
+                paint((panelColour & 0x00ffffff) | 0x80000000));
         Paint shine = paint(Color.WHITE);
         shine.setShader(new android.graphics.LinearGradient(0, t, 0, b,
                 new int[]{0x30ffffff, 0x08ffffff, 0x14ffffff}, new float[]{0f, 0.5f, 1f},
@@ -494,7 +521,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawToolbar(Canvas canvas) {
-        glass(canvas, 190, 30, 1090, 150, 60);
+        canvas.drawRoundRect(190, 30, 1090, 150, 60, 60, paint(panelColour));
         // Right to left: apps, place, control, settings, screen, lens
         int[] tabs = {APPS, PLACE, CONTROL, SETTINGS, SCREEN, LENS};
         for (int i = 0; i < tabs.length; i++) {
@@ -660,7 +687,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawKeyboard(Canvas canvas) {
-        glass(canvas, 40, 190, 1240, 900, 64);
+        canvas.drawRoundRect(40, 190, 1240, 900, 64, 64, paint(panelColour));
         canvas.drawRoundRect(80, 215, 1200, 315, 30, 30, paint(buttonColour));
         String shown = typed.length() > 42 ? "…" + typed.substring(typed.length() - 42) : typed;
         label(canvas, shown.isEmpty() ? "اكتب هنا" : shown, 640, 280, 40,
@@ -823,7 +850,6 @@ public class MainActivity extends Activity {
     }
 
     private void drawApps(Canvas canvas) {
-        glass(canvas, 140, 200, 1140, 800, 70);
         int first = page * PER_PAGE;
         for (int i = 0; i < PER_PAGE && first + i < apps.size(); i++) {
             ResolveInfo info = apps.get(first + i);
@@ -851,7 +877,7 @@ public class MainActivity extends Activity {
     }
 
     private void drawPanel(Canvas canvas) {
-        glass(canvas, 160, 190, 1120, 860, 64);
+        canvas.drawRoundRect(160, 190, 1120, 860, 64, 64, paint(panelColour));
         if (tab == SCREEN) {
             drawScreenPanel(canvas);
         } else if (tab == PLACE) {
@@ -1118,8 +1144,8 @@ public class MainActivity extends Activity {
         boolean light = theme == 1 || (theme == 2 && !night);
         ink = light ? 0xff10141c : Color.WHITE;
         muted = light ? 0xff8a909e : 0xff7d8499;
-        panelColour = light ? 0x99ffffff : 0x80141824;
-        buttonColour = light ? 0x66ffffff : 0x30ffffff;
+        panelColour = light ? 0xf2f4f5f8 : 0xe61c2030;
+        buttonColour = light ? 0xffdfe2e9 : 0xff2c3246;
     }
 
     private void drawList(Canvas canvas) {
@@ -1367,8 +1393,8 @@ public class MainActivity extends Activity {
         Paint p = outline(ink);
         // Left to right: bottom, down, up, top, game, rotate, settings, keyboard,
         // voice, search, back
-        for (int i = 0; i < 11; i++) {
-            float x = 140 + i * 100, y = 52;
+        for (int i = 0; i < 12; i++) {
+            float x = 118 + i * 95, y = 52;
             switch (i) {
                 case 0:
                 case 1:
@@ -1407,6 +1433,12 @@ public class MainActivity extends Activity {
                     canvas.drawCircle(x - 4, y - 4, 18, p);
                     canvas.drawLine(x + 9, y + 9, x + 24, y + 24, p);
                     break;
+                case 10: {  // pin, filled while the screen is pinned
+                    if (pinned) canvas.drawCircle(x, y, 38, paint(ACCENT));
+                    canvas.drawCircle(x, y - 10, 13, p);
+                    canvas.drawLine(x, y + 3, x, y + 26, p);
+                    break;
+                }
                 default:
                     canvas.drawLine(x - 8, y - 18, x + 10, y, p);
                     canvas.drawLine(x + 10, y, x - 8, y + 18, p);
@@ -1429,8 +1461,8 @@ public class MainActivity extends Activity {
             else if (px > 480 && px < 880) startMoving();
             return;
         }
-        if (px < 90 || px >= 1190) return;
-        switch ((int) ((px - 90) / 100)) {
+        if (px < 70 || px >= 1210) return;
+        switch ((int) ((px - 70) / 95)) {
             case 0: scroll(true, 6); break;
             case 1: scroll(true, 1); break;
             case 2: scroll(false, 1); break;
@@ -1443,6 +1475,12 @@ public class MainActivity extends Activity {
                 break;
             case 7: showKeyboard(); break;
             case 8: listen(); break;
+            case 10:
+                pinned = !pinned;
+                message(pinned ? "الشاشة ثبتت كدامك وتمشي ويه راسك"
+                        : "الشاشة رجعت ثابتة بمكانها بالغرفة");
+                drawBar();
+                break;
             case 9:
                 int slot = renderer.active;
                 send(s -> s.key(slot, KeyEvent.KEYCODE_SEARCH));
@@ -1656,7 +1694,7 @@ public class MainActivity extends Activity {
             try {
                 action.run(s);
                 Thread.sleep(150);
-                if (!gameMode) s.focus();
+                if (!gameMode && needsFocus()) s.focus();
             } catch (Exception e) {
                 message(e.toString());
             }
@@ -1734,6 +1772,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean madeUpright(ResolveInfo info) {
+        int o = info.activityInfo.screenOrientation;
+        return o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                || o == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
+    }
+
     private void open(ResolveInfo info) {
         String pkg = info.activityInfo.packageName;
         String component = pkg + "/" + info.activityInfo.name;
@@ -1761,7 +1807,7 @@ public class MainActivity extends Activity {
         bringHere(slot);
         Surface target = surfaces[slot];
         boolean upright = getPreferences(MODE_PRIVATE)
-                .getBoolean("upright_" + pkg, UPRIGHT.contains(pkg));
+                .getBoolean("upright_" + pkg, UPRIGHT.contains(pkg) || madeUpright(info));
         // Sharper windows have more pixels and the same layout
         int[][] sizes = {{960, 540}, {1280, 720}, {1920, 1080}};
         int w = sizes[clarity][upright ? 1 : 0], h = sizes[clarity][upright ? 0 : 1];

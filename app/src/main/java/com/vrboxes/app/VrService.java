@@ -56,8 +56,18 @@ public class VrService extends IVrService.Stub {
                     DisplayManager.class.getDeclaredConstructor(Context.class);
             constructor.setAccessible(true);
             DisplayManager manager = constructor.newInstance(context);
-            displays[slot] = manager.createVirtualDisplay("vr-boxes-" + slot,
-                    width, height, dpi, surface, flags);
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    displays[slot] = manager.createVirtualDisplay("vr-boxes-" + slot,
+                            width, height, dpi, surface, flags | (1 << 14));  // own focus
+                } catch (RuntimeException refused) {
+                    displays[slot] = null;
+                }
+            }
+            if (displays[slot] == null) {
+                displays[slot] = manager.createVirtualDisplay("vr-boxes-" + slot,
+                        width, height, dpi, surface, flags);
+            }
             // The window keeps the shape we give it, whatever the app asks for
             int made = displays[slot].getDisplay().getDisplayId();
             run("wm set-ignore-orientation-request -d " + made + " true");

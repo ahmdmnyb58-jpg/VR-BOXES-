@@ -356,7 +356,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
         for (int target = 0; target < 2; target++) {
             boolean soft = target == 0;
             // Without a panel on screen there is nothing to blur
-            if (soft && !showMenu && !open[current]) continue;
+            if (soft && (showMenu || !open[current])) continue;
             drawnScale = soft ? (float) softWidth / eye : full;
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, soft ? softBuffer : frameBuffer);
             viewport(0, 0, eye, height);
@@ -406,7 +406,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     + (int) ((menuPitch - pitch) * pixelsPerRadian);
             viewport(boxLeft, boxBottom, screenW, boxHeight);
             bend = menuCurve;
-            drawGlass(menuTexture);
+            draw(imageProgram, GLES20.GL_TEXTURE_2D, menuTexture, matrix, true);
             bend = 0;
             cursor = true;
         } else if (open[current]) {
