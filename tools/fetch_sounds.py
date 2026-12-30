@@ -1,5 +1,6 @@
 """Downloads real recordings from Wikimedia Commons (free licences) at build time."""
-import html, json, os, re, subprocess, time, urllib.parse, urllib.request
+import html, json, os, re, subprocess, time
+import urllib.error, urllib.parse, urllib.request
 
 import imageio_ffmpeg
 
@@ -21,8 +22,15 @@ HEADERS = {"User-Agent": "vr-boxes-build/1.0 (https://github.com/ahmdmnyb58-jpg/
 
 
 def get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=90) as r:
-        return r.read()
+    for attempt in range(5):
+        try:
+            request = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(request, timeout=90) as r:
+                return r.read()
+        except urllib.error.HTTPError as error:
+            if error.code != 429 or attempt == 4:
+                raise
+            time.sleep(15 * (attempt + 1))
 
 
 def candidates(search, words):
@@ -30,7 +38,13 @@ def candidates(search, words):
         "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
         "gsrsearch": "filetype:audio " + search, "gsrlimit": 50,
         "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata"})
-    pages = json.loads(get("https://commons.wikimedia.org/w/api.php?" + query))
+    # the server answers with nothing when asked too fast, so wait and ask again
+    for attempt in range(5):
+        pages = json.loads(get("https://commons.wikimedia.org/w/api.php?" + query))
+        if "query" in pages:
+            break
+        print("retry", search, json.dumps(pages)[:200])
+        time.sleep(8 * (attempt + 1))
     pages = pages.get("query", {}).get("pages", {}).values()
     print("search", search, "->", len(pages), "files")
     for page in sorted(pages, key=lambda p: p.get("index", 0)):
@@ -62,7 +76,7 @@ for name, (searches, words) in WANTED.items():
         if done:
             break
         try:
-            time.sleep(1)
+            time.sleep(4)
             found = list(candidates(search, words))
         except Exception as error:
             print(name, search, error)
