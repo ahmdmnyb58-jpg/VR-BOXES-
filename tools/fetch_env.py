@@ -5,6 +5,7 @@ from PIL import Image
 
 # environment -> preferred asset ids, then words to search for if none exists
 WANTED = {
+    "campfire": (["mossy_forest", "ninomaru_teien"], ["forest"]),
     "lounge": (["lythwood_lounge", "music_hall_01", "hotel_room"], ["lounge", "indoor"]),
     "beach": (["spiaggia_di_mondello", "blouberg_sunrise_2"], ["beach"]),
     "sunrise": (["blouberg_sunrise_1", "kiara_1_dawn", "venice_sunset"], ["sunrise/sunset", "sea"]),
@@ -40,6 +41,10 @@ for name, (ids, words) in WANTED.items():
                 out.write(get(files["tonemapped"]["url"]))
             Image.MAX_IMAGE_PIXELS = None
             photo = Image.open("panorama.jpg").convert("RGB").resize((4096, 2048), Image.LANCZOS)
+            if name == "campfire":
+                # the same real forest, graded to look like night
+                photo = photo.point([int(255 * (i / 255) ** 1.5 * gain)
+                                     for gain in (0.24, 0.31, 0.46) for i in range(256)])
             photo.save("app/src/main/assets/env/%s.jpg" % name, quality=85)
             chosen.append("%s=%s" % (name, asset))
             break

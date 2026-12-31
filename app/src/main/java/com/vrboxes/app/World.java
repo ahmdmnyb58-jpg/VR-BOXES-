@@ -16,7 +16,7 @@ import java.util.Random;
  */
 final class World {
 
-    private static final int AROUND = 64, DOWN = 32, DROPS = 450;
+    private static final int AROUND = 64, DOWN = 32, DROPS = 1200;
 
     /** Turns a point of the room into the picture of one eye. */
     private static final String VIEW =
@@ -28,7 +28,8 @@ final class World {
             + "float up = w.y * cos(head.y) - f * sin(head.y);"
             + "return vec4((x + eye) / 0.7, up / (0.7 * tall), 0.0, ahead); }";
 
-    private int sky, air, texture;
+    private int sky, air, hearth, texture;
+    private final FloatBuffer quad = floats(new float[]{-1, 0, 1, 0, -1, 1, 1, 1});
     private final FloatBuffer sphere;
     private final ShortBuffer triangles;
     private final FloatBuffer seeds;
@@ -104,7 +105,7 @@ final class World {
                 + "c *= tint;"
                 + "c = mix(c, vec3(0.78, 0.55, 0.3), sand * 0.45);"
                 + "vec2 f = vec2((uv.x - 0.5) * 2.0, uv.y - 0.68);"
-                + "c += fire * vec3(1.0, 0.42, 0.08) * exp(-38.0 * dot(f, f))"
+                + "c += fire * vec3(1.0, 0.42, 0.08) * exp(-11.0 * dot(f, f)) * 0.26"
                 + "* (0.85 + 0.15 * sin(time * 11.0) * sin(time * 7.3));"
                 + "c += flash * vec3(0.5, 0.55, 0.7) * (1.0 - smoothstep(0.45, 0.75, uv.y));"
                 + "gl_FragColor = vec4(c, 1.0); }");
@@ -114,15 +115,16 @@ final class World {
                 + "uniform float time; uniform float kind; uniform float focal;" + VIEW
                 + "void main(){ vec3 w = (seed.xyz - 0.5) * vec3(12.0, 8.0, 12.0);"
                 + "float r = seed.w; float size = 0.02; colour = vec4(0.0);"
-                + "if (kind == 1.0) { w.y = mod(seed.y * 8.0 - time * (7.0 + r * 3.0), 8.0) - 4.0 + end * 0.28;"
-                + "colour = vec4(0.62, 0.7, 0.85, 1.0) * 0.42; }"
+                + "if (kind == 1.0) { if (r < 0.45) w.xz *= 0.4;"
+                + "w.y = mod(seed.y * 8.0 - time * (8.0 + r * 4.0), 8.0) - 4.0 + end * 0.45;"
+                + "w.x += w.y * 0.14; colour = vec4(0.68, 0.76, 0.92, 1.0) * 0.55; }"
                 + "else if (kind == 2.0) { w.y = mod(seed.y * 8.0 - time * (0.45 + r * 0.4), 8.0) - 4.0;"
-                + "w.x += sin(time * 0.8 + r * 30.0) * 0.35; size = 0.025 + r * 0.02; colour = vec4(0.85); }"
+                + "w.x += sin(time * 0.8 + r * 30.0) * 0.35; size = 0.035 + r * 0.035; colour = vec4(0.9); }"
                 + "else if (kind == 3.0) { w.x = mod(seed.x * 12.0 + time * (4.0 + r * 4.0), 12.0) - 6.0;"
                 + "w.y = w.y * 0.5 - 0.6 + sin(time * 3.0 + r * 20.0) * 0.1; colour = vec4(0.8, 0.62, 0.4, 1.0) * 0.6; }"
                 + "else if (kind == 4.0) { float life = fract(time * (0.18 + r * 0.25) + seed.y);"
-                + "w = vec3((seed.x - 0.5) * 0.5 + sin(time * 2.0 + r * 40.0) * 0.2 * life,"
-                + "-1.5 + life * 2.4, -3.2 + (seed.z - 0.5) * 0.5); size = 0.028;"
+                + "w = vec3((seed.x - 0.5) * 0.45 + sin(time * 2.0 + r * 40.0) * 0.35 * life,"
+                + "-1.25 + life * 2.6, -2.6 + (seed.z - 0.5) * 0.45); size = 0.03;"
                 + "colour = vec4(1.0, 0.5, 0.12, 0.0) * (1.0 - life); }"
                 + "else if (kind == 5.0) { w = vec3(w.x * 0.7, -1.2 + seed.y * 1.8, w.z * 0.7);"
                 + "w += vec3(sin(time * 0.5 + r * 40.0), sin(time * 0.7 + r * 23.0) * 0.4,"
@@ -132,17 +134,67 @@ final class World {
                 + "else if (kind == 6.0) { w.y = mod(seed.y * 8.0 - time * (0.35 + r * 0.3), 8.0) - 4.0;"
                 + "w.x += sin(time * 1.1 + r * 30.0) * 0.6; size = 0.045;"
                 + "colour = vec4(0.6, 0.55, 0.18, 1.0) * step(0.85, r) * 0.85; }"
+                + "else if (kind == 8.0) { float life = fract(time * 0.11 + seed.y);"
+                + "w = vec3((seed.x - 0.5) * 0.3 + life * life * 0.9 + sin(time + r * 20.0) * 0.18 * life,"
+                + "-0.7 + life * 3.0, -2.65 + (seed.z - 0.5) * 0.3); size = 0.16 + life * 0.5;"
+                + "colour = vec4(0.32, 0.3, 0.3, 1.0) * 0.16 * sin(life * 3.14159); }"
+                + "else if (kind == 9.0) { float life = fract(time * 1.9 + seed.y * 7.0);"
+                + "w = vec3((seed.x - 0.5) * 7.0, -1.5, (seed.z - 0.5) * 7.0); size = 0.02 + life * 0.08;"
+                + "colour = vec4(0.65, 0.75, 0.9, 1.0) * 0.5 * (1.0 - life); }"
                 + "else { w *= 0.45; w += vec3(sin(time * 0.2 + r * 20.0), sin(time * 0.15 + r * 50.0),"
                 + "cos(time * 0.17 + r * 30.0)) * 0.3; size = 0.009;"
                 + "colour = vec4(1.0, 0.92, 0.75, 0.0) * step(0.6, r) * 0.45; }"
                 // fade what would come right up to the face
                 + "colour *= smoothstep(0.5, 1.2, length(w));"
                 + "gl_Position = view(w);"
-                + "gl_PointSize = clamp(size * focal / max(0.3, gl_Position.w), 1.0, 28.0); }",
-                "precision mediump float; uniform float kind; varying vec4 colour;"
+                + "gl_PointSize = clamp(size * focal / max(0.3, gl_Position.w), 1.0, 64.0); }",
+                "precision mediump float; uniform highp float kind; varying vec4 colour;"
                 + "void main(){ float soft = 1.0;"
-                + "if (kind != 1.0) soft = 1.0 - smoothstep(0.4, 1.0, length(gl_PointCoord - 0.5) * 2.0);"
+                + "float d = length(gl_PointCoord - 0.5) * 2.0;"
+                + "if (kind == 9.0) soft = smoothstep(0.45, 0.7, d) * (1.0 - smoothstep(0.75, 1.0, d));"
+                + "else if (kind != 1.0) soft = 1.0 - smoothstep(0.4, 1.0, d);"
                 + "gl_FragColor = colour * soft; }");
+
+        // part: 0 flame, 1 light on the ground, 2 log, 3 stone
+        hearth = program("attribute vec2 corner; varying highp vec2 at;"
+                + "uniform vec3 centre; uniform vec2 size; uniform float part; uniform float turn;" + VIEW
+                + "void main(){ at = corner; vec3 w = centre;"
+                + "if (part == 1.0) w += vec3(corner.x * size.x, 0.0, (corner.y * 2.0 - 1.0) * size.y);"
+                + "else { vec2 q = vec2(corner.x * size.x, part == 2.0 ? (corner.y - 0.5) * size.y : corner.y * size.y);"
+                + "w.x += q.x * cos(turn) - q.y * sin(turn); w.y += q.x * sin(turn) + q.y * cos(turn); }"
+                + "gl_Position = view(w); }",
+                "precision highp float; varying highp vec2 at;"
+                + "uniform float part; uniform float time; uniform float seed;"
+                + "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }"
+                + "float noise(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);"
+                + "return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),"
+                + "mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }"
+                + "void main(){ float t = mod(time, 600.0);"
+                + "float flicker = 0.85 + 0.15 * sin(t * 11.0) * sin(t * 7.3);"
+                + "if (part == 0.0) {"
+                + "vec2 p = vec2(at.x * 2.2 + seed, at.y * 3.0 - t * 2.6);"
+                + "float n = noise(p) * 0.65 + noise(p * 2.3 - vec2(0.0, t * 1.7)) * 0.35;"
+                + "float x = at.x + (n - 0.5) * 1.5 * at.y;"
+                + "float width = pow(1.0 - at.y, 0.8) * smoothstep(0.0, 0.2, at.y) + 0.001;"
+                + "float body = (1.0 - smoothstep(0.25, 1.0, abs(x) / width))"
+                + "* (1.0 - smoothstep(0.25, 1.0, at.y + (n - 0.5) * 1.1));"
+                + "vec3 c = mix(vec3(0.85, 0.12, 0.0), vec3(1.0, 0.55, 0.05), smoothstep(0.15, 0.55, body));"
+                + "c = mix(c, vec3(1.0, 0.93, 0.6), smoothstep(0.6, 0.95, body));"
+                + "gl_FragColor = vec4(c * body, body * 0.35); }"
+                + "else if (part == 1.0) { vec2 q = vec2(at.x, at.y * 2.0 - 1.0);"
+                + "float glow = max(0.0, 1.0 - dot(q, q)); glow *= glow;"
+                + "gl_FragColor = vec4(vec3(0.44, 0.2, 0.045) * glow * flicker, 0.0); }"
+                + "else if (part == 2.0) {"
+                + "float edge = 1.0 - smoothstep(0.85, 1.0, max(abs(at.x), abs(at.y * 2.0 - 1.0)));"
+                + "float crack = smoothstep(0.62, 0.85, noise(vec2(at.x * 9.0 + seed, at.y * 4.0 + t * 0.4)));"
+                + "vec3 c = vec3(0.16, 0.08, 0.04) * (0.6 + 0.6 * noise(vec2(at.x * 3.0, at.y * 14.0)));"
+                + "c += vec3(1.0, 0.36, 0.04) * crack * flicker * (1.0 - abs(at.x));"
+                + "gl_FragColor = vec4(c * edge, edge); }"
+                + "else { vec2 q = vec2(at.x, at.y * 2.0 - 1.0);"
+                + "float edge = 1.0 - smoothstep(0.75, 1.0, length(q) + (noise(q * 3.0 + seed) - 0.5) * 0.4);"
+                + "vec3 c = vec3(0.26, 0.23, 0.21) * (0.6 + noise(q * 5.0 + seed));"
+                + "c += vec3(0.5, 0.2, 0.04) * smoothstep(0.0, 1.0, q.y * seed) * flicker;"
+                + "gl_FragColor = vec4(c * edge, edge); } }");
 
         int[] ids = new int[1];
         GLES20.glGenTextures(1, ids, 0);
@@ -207,14 +259,57 @@ final class World {
         GLES20.glDisableVertexAttribArray(t);
     }
 
+    private void piece(float part, float x, float y, float z, float wide, float high, float turn,
+                       float seed) {
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(hearth, "centre"), x, y, z);
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(hearth, "size"), wide, high);
+        set(hearth, "part", part);
+        set(hearth, "turn", turn);
+        set(hearth, "seed", seed);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    /** A ring of stones; only the half behind or in front of the fire. */
+    private void stones(boolean behind) {
+        for (int i = 0; i < 12; i++) {
+            double a = i * Math.PI / 6 + 0.26;
+            float x = (float) Math.cos(a) * 0.68f, z = (float) Math.sin(a) * 0.55f;
+            if ((z < 0) != behind) continue;
+            // the far ones face the fire and are lit, the near ones are dark
+            piece(3, x, -1.52f, -2.6f + z, 0.15f + 0.03f * (i % 3), 0.17f, 0, behind ? -1f : 0.5f);
+        }
+    }
+
+    /** A fire on the ground a few steps ahead, drawn from back to front. */
+    private void drawFire(float yaw, float pitch, float tall, float time, float eye) {
+        GLES20.glUseProgram(hearth);
+        camera(hearth, yaw, pitch, tall, eye);
+        set(hearth, "time", time);
+        int corner = GLES20.glGetAttribLocation(hearth, "corner");
+        GLES20.glEnableVertexAttribArray(corner);
+        quad.position(0);
+        GLES20.glVertexAttribPointer(corner, 2, GLES20.GL_FLOAT, false, 8, quad);
+        piece(1, 0, -1.52f, -2.6f, 2.4f, 1.9f, 0, 0);
+        stones(true);
+        piece(2, 0, -1.4f, -2.75f, 0.5f, 0.15f, 0.08f, 3);
+        piece(0, 0.04f, -1.45f, -2.72f, 0.34f, 1.0f, 0, 7.3f);
+        piece(0, 0, -1.45f, -2.6f, 0.46f, 1.25f, 0, 1.1f);
+        piece(0, -0.2f, -1.46f, -2.48f, 0.24f, 0.72f, 0, 4.6f);
+        piece(0, 0.22f, -1.46f, -2.5f, 0.26f, 0.82f, 0, 9.2f);
+        piece(2, -0.12f, -1.39f, -2.43f, 0.46f, 0.14f, 0.3f, 11);
+        piece(2, 0.14f, -1.4f, -2.4f, 0.46f, 0.14f, -0.32f, 17);
+        stones(false);
+        GLES20.glDisableVertexAttribArray(corner);
+    }
+
     /** Rain, snow and other near things. Blending must be on. */
     void drawAir(String place, float yaw, float pitch, float tall, float time, float eye,
                  float focal) {
         int[] kinds;
         switch (place) {
-            case "campfire": kinds = new int[]{4, 1}; break;
+            case "campfire": drawFire(yaw, pitch, tall, time, eye); kinds = new int[]{8, 4, 9, 1}; break;
             case "rainforest":
-            case "storm": kinds = new int[]{1}; break;
+            case "storm": kinds = new int[]{9, 1}; break;
             case "snownight": kinds = new int[]{2}; break;
             case "sandstorm": kinds = new int[]{3}; break;
             case "forest": kinds = new int[]{6, 7}; break;
@@ -244,7 +339,10 @@ final class World {
             seeds.position(4);
             GLES20.glVertexAttribPointer(end, 1, GLES20.GL_FLOAT, false, stride, seeds);
             if (kind == 1) GLES20.glDrawArrays(GLES20.GL_LINES, 0, DROPS * 2);
-            else GLES20.glDrawArrays(GLES20.GL_POINTS, 0, DROPS);
+            else {
+                int count = kind == 2 ? DROPS : kind == 8 ? 45 : kind == 4 ? 220 : 400;
+                GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count);
+            }
         }
         GLES20.glDisableVertexAttribArray(end);
         GLES20.glDisableVertexAttribArray(seed);

@@ -223,7 +223,8 @@ public class MainActivity extends Activity {
 
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        ambience = new Ambience(getAssets(), () -> renderer.flash());
+        ambience = new Ambience(getAssets(), () -> renderer.flash(),
+                () -> renderer == null ? 0f : renderer.yaw);
         drawLauncher();
         loadSettings();
         loadApps();
@@ -700,11 +701,8 @@ public class MainActivity extends Activity {
             black.eraseColor(0xff020203);
             return black;
         }
-        if (!name.equals("campfire")) {
-            Bitmap photo = asset(name, 1);
-            if (photo != null) return photo;
-        }
-        return Scenery.forest();
+        Bitmap photo = asset(name, 1);
+        return photo != null ? photo : Scenery.forest();
     }
 
     private Bitmap asset(String name, int sample) {
@@ -962,7 +960,7 @@ public class MainActivity extends Activity {
     private Bitmap thumbnail(String name) {
         Bitmap small = thumbnails.get(name);
         if (small != null) return small;
-        Bitmap source = name.equals("campfire") ? Scenery.forest() : asset(name, 16);
+        Bitmap source = asset(name, 16);
         if (name.equals("camera")) source = null;
         small = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(small);

@@ -6,10 +6,10 @@ import imageio_ffmpeg
 
 # Fixed recordings, so every build sounds the same
 PINNED = {
-    "rain": "Fall Rain (Antti Luode).mp3",
+    "rain": "Heavy rain in Glenshaw, PA.ogg",
     "wind": "20221229 - Abisko Turiststation at night - Wind and snow.wav",
     "waves": "Sea waves.wav",
-    "fire": "Bones breaking wood fire ice crackling.ogg",
+    "fire": "Campfire sound ambience.ogg",
     "thunder": "Summer thunderstorm in the woods.ogg",
     "crickets": "Cricket Gryllus bimaculatus Chirps.oga",
     "birds": "Home Dawn Chorus 2020-04-28 0600.mp3",
@@ -62,6 +62,15 @@ for name, file in PINNED.items():
                     out.write(get(url))
                 target = "app/src/main/assets/sound/%s.ogg" % name
                 seconds = min(length, 60)
+                # some recordings have long stretches of pure silence
+                if name == "birds":
+                    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", "sound.bin", "-af",
+                                    "silenceremove=start_periods=1:start_threshold=-60dB:"
+                                    "stop_periods=-1:stop_duration=1:stop_threshold=-60dB",
+                                    "trimmed.wav"], check=True)
+                    os.replace("trimmed.wav", "sound.bin")
+                    length = os.path.getsize("sound.bin") / 176400
+                    seconds = min(length, 60)
                 if once:
                     chain = "[0:a]atrim=0:20,loudnorm=I=-16[out]"
                 else:

@@ -20,11 +20,18 @@ final class Ambience {
     private volatile Thread player;
     private static final String[] FILES =
             {"rain", "wind", "waves", "fire", "thunder", "crickets", "birds", "crowd"};
-    private static final int THUNDER = 4;
+    private static final int THUNDER = 4, FIRE = 3;
     private final AssetManager assets;
     private final Runnable lightning;
+    private final Heading head;
 
-    Ambience(AssetManager assets, Runnable lightning) {
+    /** Which way the head is turned, in radians, growing to the right. */
+    interface Heading {
+        float yaw();
+    }
+
+    Ambience(AssetManager assets, Runnable lightning, Heading head) {
+        this.head = head;
         this.assets = assets;
         this.lightning = lightning;
     }
@@ -178,7 +185,16 @@ final class Ambience {
                 }
                 heard[k] += (Math.min(1f, target[k]) - heard[k]) * 0.08f;
                 float loud = heard[k] * wanted;
-                media[k].setVolume(loud, loud);
+                float left1 = loud, right1 = loud;
+                if (k == FIRE) {
+                    // the fire stays where it is: turn right and it moves to the left ear
+                    float yaw = head.yaw();
+                    float side1 = (float) Math.sin(yaw);
+                    float far = 0.72f + 0.28f * (float) Math.cos(yaw);
+                    left1 = loud * far * (side1 > 0 ? 1f : 1f + 0.9f * side1);
+                    right1 = loud * far * (side1 < 0 ? 1f : 1f - 0.9f * side1);
+                }
+                media[k].setVolume(left1, right1);
                 if (k != THUNDER) {
                     if (loud > 0.005f && !media[k].isPlaying()) media[k].start();
                     else if (loud <= 0.005f && media[k].isPlaying()) media[k].pause();
