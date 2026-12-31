@@ -188,7 +188,8 @@ public class MainActivity extends Activity {
 
         sensors = getSystemService(SensorManager.class);
         rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        ambience = new Ambience(getAssets(), () -> renderer.flash());
+        ambience = new Ambience(getAssets(), () -> renderer.flash(),
+                () -> renderer == null ? 0f : renderer.yaw);
         loadSettings();
         loadApps();
         drawMenu();
@@ -470,6 +471,78 @@ public class MainActivity extends Activity {
         canvas.drawRoundRect(l + 1, t + 1, r - 1, b - 1, round, round, edge);
     }
 
+    // ---------- What the cursor rests on grows and glows ----------
+
+    private android.graphics.RectF hovered;
+
+    /** The buttons of the window bar, in the bar picture. */
+    private static List<android.graphics.RectF> barButtons() {
+        List<android.graphics.RectF> all = new ArrayList<>();
+        for (int i = 0; i < 11; i++) {
+            all.add(new android.graphics.RectF(96 + i * 100, 8, 184 + i * 100, 96));
+        }
+        all.add(new android.graphics.RectF(404, 119, 456, 171));
+        all.add(new android.graphics.RectF(492, 123, 858, 163));
+        return all;
+    }
+
+    private void hoverStep() {
+        android.graphics.RectF now = null;
+        int slot = renderer.active;
+        float x = renderer.cursorX, y = renderer.cursorY;
+        if (renderer.showMenu) {
+            if (tab != KEYBOARD) {
+                for (Hit hit : hits) {
+                    if (hit.area.contains(x * VrRenderer.WIDTH, y * VrRenderer.MENU_HEIGHT)) {
+                        now = new android.graphics.RectF(hit.area);
+                        break;
+                    }
+                }
+            }
+        } else if (slots[slot] != null && moving < 0 && !gameMode) {
+            float bx = ((x - 0.5f) * renderer.wide[slot] + 0.5f) * 1280;
+            float by = ((y - 1f) * renderer.high[slot] - VrRenderer.BAR_TOP)
+                    / VrRenderer.BAR_HEIGHT * 173;
+            for (android.graphics.RectF button : barButtons()) {
+                if (button.contains(bx, by)) now = button;
+            }
+        }
+        if (now == null ? hovered == null : now.equals(hovered)) return;
+        hovered = now;
+        if (renderer.showMenu) drawMenu();
+        else if (slots[slot] != null) drawBar();
+    }
+
+    /** Redraws what is pointed at a little larger, with a turquoise to violet rim. */
+    private void lift(Bitmap bitmap, Canvas canvas, android.graphics.RectF area) {
+        android.graphics.RectF part = new android.graphics.RectF(area);
+        // an app's entry holds its round icon above its name: light up the icon
+        boolean app = tab == APPS && renderer.showMenu && area.width() == 170;
+        if (app) part.set(area.centerX() - 68, area.top + 12, area.centerX() + 68, area.top + 148);
+        android.graphics.Rect from = new android.graphics.Rect();
+        part.roundOut(from);
+        if (!from.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight())) return;
+        Bitmap piece = Bitmap.createBitmap(bitmap, from.left, from.top, from.width(), from.height());
+        float grow = from.width() > 300 ? 1.04f : 1.14f;
+        float w = from.width() * grow / 2, h = from.height() * grow / 2;
+        android.graphics.RectF to = new android.graphics.RectF(from.exactCenterX() - w,
+                from.exactCenterY() - h, from.exactCenterX() + w, from.exactCenterY() + h);
+        float round = app ? Math.min(w, h) : Math.min(w, h) * 0.55f;
+        android.graphics.Path shape = new android.graphics.Path();
+        shape.addRoundRect(to, round, round, android.graphics.Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(shape);
+        canvas.drawBitmap(piece, null, to, paint(Color.WHITE));
+        canvas.restore();
+        Paint rim = paint(Color.WHITE);
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(6);
+        rim.setShader(new android.graphics.LinearGradient(to.left, to.top, to.right, to.bottom,
+                0xff3ee6d0, 0xff8b7bff, android.graphics.Shader.TileMode.CLAMP));
+        rim.setShadowLayer(18, 0, 0, 0xff5fd0ff);
+        canvas.drawRoundRect(to, round, round, rim);
+    }
+
     private void drawMenu() {
         Bitmap bitmap = Bitmap.createBitmap(VrRenderer.WIDTH, VrRenderer.MENU_HEIGHT,
                 Bitmap.Config.ARGB_8888);
@@ -490,6 +563,7 @@ public class MainActivity extends Activity {
         button(canvas, "−", 450, 900, 540, 990, false, () -> zoom(-5));
         button(canvas, "+", 570, 900, 660, 990, false, () -> zoom(5));
         button(canvas, "رتّب أمامي", 690, 900, 1100, 990, false, this::gather);
+        if (hovered != null && renderer.showMenu) lift(bitmap, canvas, hovered);
         renderer.menu = bitmap;
     }
 
@@ -569,11 +643,8 @@ public class MainActivity extends Activity {
             black.eraseColor(0xff020203);
             return black;
         }
-        if (!name.equals("campfire")) {
-            Bitmap photo = asset(name, 1);
-            if (photo != null) return photo;
-        }
-        return Scenery.forest();
+        Bitmap photo = asset(name, 1);
+        return photo != null ? photo : Scenery.forest();
     }
 
     private Bitmap asset(String name, int sample) {
@@ -607,7 +678,7 @@ public class MainActivity extends Activity {
     private Bitmap thumbnail(String name) {
         Bitmap small = thumbnails.get(name);
         if (small != null) return small;
-        Bitmap source = name.equals("campfire") ? Scenery.forest() : asset(name, 16);
+        Bitmap source = asset(name, 16);
         small = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(small);
         canvas.drawColor(0xff101218);
@@ -1418,6 +1489,7 @@ public class MainActivity extends Activity {
         canvas.drawLine(423, 136, 437, 150, cross);
         canvas.drawLine(437, 136, 423, 150, cross);
         canvas.drawRoundRect(500, 137, 850, 149, 6, 6, paint(0xa6ffffff));
+        if (hovered != null && !renderer.showMenu) lift(bitmap, canvas, hovered);
         renderer.bar = bitmap;
     }
 
@@ -1541,6 +1613,10 @@ public class MainActivity extends Activity {
         resizeX = x < 0f || x > 1f;
         resizeY = y < 0f || y > 1f;
         if (!resizeX && !resizeY) return false;
+        // near a corner, either side counts as the corner
+        boolean nearX = x < 0.12f || x > 0.88f, nearY = y < 0.14f || y > 0.86f;
+        if (resizeX && nearY) resizeY = true;
+        if (resizeY && nearX) resizeX = true;
         grabX = Math.abs(x - 0.5f);
         grabY = Math.abs(y - 0.5f);
         startWide = renderer.wide[slot];
@@ -1602,6 +1678,7 @@ public class MainActivity extends Activity {
 
     private void showMenu(boolean show) {
         renderer.showMenu = show;
+        hovered = null;
         renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX));
         renderer.cursorY = Math.max(0f, Math.min(1f, renderer.cursorY));
         if (show) leaveGame();
@@ -1832,6 +1909,7 @@ public class MainActivity extends Activity {
             if (renderer.resizing && renderer.gaze) resizeStep();
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
+            hoverStep();
             handler.postDelayed(this, 16);
         }
     };

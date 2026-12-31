@@ -19,12 +19,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - uses: actions/setup-python@v5
+      - id: media
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/assets
+            env-list.txt
+          key: media-${{ hashFiles('tools/*.py') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pillow imageio-ffmpeg
-      - run: python3 tools/fetch_env.py
-      - run: python3 tools/fetch_sounds.py
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: pip install pillow imageio-ffmpeg
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: python3 tools/fetch_env.py
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: python3 tools/fetch_sounds.py
       - run: gradle :app:assembleDebug --stacktrace
       - name: Publish APK as a release
         env:

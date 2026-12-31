@@ -23,8 +23,15 @@ final class Ambience {
     private static final int THUNDER = 4;
     private final AssetManager assets;
     private final Runnable lightning;
+    private final Heading head;
 
-    Ambience(AssetManager assets, Runnable lightning) {
+    /** Which way the head is turned, in radians, growing to the right. */
+    interface Heading {
+        float yaw();
+    }
+
+    Ambience(AssetManager assets, Runnable lightning, Heading head) {
+        this.head = head;
         this.assets = assets;
         this.lightning = lightning;
     }
@@ -55,12 +62,32 @@ final class Ambience {
         player = null;
     }
 
+    /** Where a sound comes from, in radians to the right of ahead; NaN if it is all around. */
+    private static float direction(String scene, int k) {
+        switch (scene + ":" + FILES[k]) {
+            case "campfire:fire":
+            case "beach:waves":
+            case "sunrise:waves": return 0f;
+            case "lake:waves": return 0.4f;
+            case "rainforest:birds":
+            case "forest:birds": return 1.4f;
+            case "beach:birds":
+            case "lake:birds": return -1.2f;
+            case "desertnight:crickets": return 1.2f;
+            case "stars:crickets":
+            case "sandstorm:wind":
+            case "snownight:wind": return -1.4f;
+            case "lounge:crowd": return -1.0f;
+            default: return Float.NaN;
+        }
+    }
+
     /** How much of each sound a place has. */
     private static float[] mix(String scene) {
         // rain, wind, waves, fire, thunder, crickets, birds, voices
         switch (scene) {
             case "campfire": return new float[]{0.45f, 0, 0, 1f, 0, 0, 0, 0};
-            case "rainforest": return new float[]{1f, 0.2f, 0, 0, 0, 0, 0.3f, 0};
+            case "rainforest": return new float[]{0.8f, 0.15f, 0, 0, 0, 0, 0.7f, 0};
             case "storm": return new float[]{1f, 0.7f, 0, 0, 1f, 0, 0, 0};
             case "desertnight": return new float[]{0, 0.35f, 0, 0, 0, 0.6f, 0, 0};
             case "snownight": return new float[]{0, 0.6f, 0, 0, 0, 0, 0, 0};
@@ -178,7 +205,17 @@ final class Ambience {
                 }
                 heard[k] += (Math.min(1f, target[k]) - heard[k]) * 0.08f;
                 float loud = heard[k] * wanted;
-                media[k].setVolume(loud, loud);
+                float left1 = loud, right1 = loud;
+                float from = direction(place, k);
+                if (!Float.isNaN(from)) {
+                    // the source stays where it is: turn right and it moves to the left ear
+                    float yaw = head.yaw() - from;
+                    float side1 = (float) Math.sin(yaw);
+                    float far = 0.72f + 0.28f * (float) Math.cos(yaw);
+                    left1 = loud * far * (side1 > 0 ? 1f : 1f + 0.9f * side1);
+                    right1 = loud * far * (side1 < 0 ? 1f : 1f - 0.9f * side1);
+                }
+                media[k].setVolume(left1, right1);
                 if (k != THUNDER) {
                     if (loud > 0.005f && !media[k].isPlaying()) media[k].start();
                     else if (loud <= 0.005f && media[k].isPlaying()) media[k].pause();
