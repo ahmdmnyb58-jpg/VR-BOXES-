@@ -142,6 +142,8 @@ class VrRenderer implements GLSurfaceView.Renderer {
     final float[] wide = {1f, 1f, 1f};
     final float[] high = {1f, 1f, 1f};
     volatile boolean resizing;
+    volatile boolean onLauncher;  // the cursor is on the floating button
+    private float buttonYaw, buttonPitch;
     volatile boolean game;  // the controller belongs to the game
     private float seenX, seenY;
     private volatile long movedAt;
@@ -248,7 +250,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 + "varying vec2 pos; uniform vec2 box; uniform float dim; uniform float fx;"
                 + "uniform float time;"
                 + "float rnd(vec2 c){ return fract(sin(dot(c, vec2(12.99, 78.23))) * 4375.85); }"
-                + "void main(){ float r = box.y * 0.05;"
+                + "void main(){ float r = min(box.x, box.y) * 0.09;"
                 + "vec2 q = abs(pos) * box * 0.5 - (box * 0.5 - r);"
                 + "float a = 1.0 - smoothstep(-1.5, 0.0, length(max(q, 0.0)) - r);"
                 + "vec3 c = texture2D(s, uv).rgb;"
@@ -281,7 +283,11 @@ class VrRenderer implements GLSurfaceView.Renderer {
         // A rounded line, for the resize handles
         handleProgram = program(
                 "precision mediump float; uniform vec2 box; uniform float alpha; varying vec2 pos;"
-                + "void main(){ float r = min(box.x, box.y) * 0.5;"
+                + "uniform vec3 arc;"
+                + "void main(){ if (arc.z > 0.0) { float l = length((pos * arc.xy + 1.0) * 0.5);"
+                + "float k = alpha * smoothstep(1.0 - arc.z - 0.04, 1.0 - arc.z, l) * (1.0 - smoothstep(0.96, 1.0, l));"
+                + "gl_FragColor = vec4(k, k, k, k); return; }"
+                + "float r = min(box.x, box.y) * 0.5;"
                 + "vec2 q = abs(pos) * box * 0.5 - (box * 0.5 - r);"
                 + "float d = length(max(q, 0.0)) - r;"
                 + "float inside = 1.0 - smoothstep(-1.0, 0.0, d);"
@@ -590,15 +596,31 @@ class VrRenderer implements GLSurfaceView.Renderer {
                     activeBottom - (int) (screenH * activeSize * (BAR_TOP + BAR_HEIGHT)),
                     (int) (screenW * activeSize), (int) (screenH * activeSize * BAR_HEIGHT));
             drawGlass(barTexture);
-        } else {
-            float[] from = seen(menuYaw, menuPitch);
-            boxWidth = boxHeight = (int) (screenW / 8 * from[2]);
-            boxLeft = centre + screenW / 2 - boxWidth / 2
-                    + (int) (wrap(from[0] - yaw) * pixelsPerRadian) + menuShift;
-            boxBottom = height / 2 - screenH / 3 + (int) ((from[1] - pitch) * pixelsPerRadian);
-            viewport(boxLeft, boxBottom, boxWidth, boxHeight);
+        }
+
+        // The floating button follows the head round, but holds still enough to be aimed at
+        int[] button = null;
+        if (!showMenu && !game) {
+            float turned = wrap(yaw - buttonYaw), raised = pitch - buttonPitch;
+            if (Math.abs(turned) > 0.35f) {
+                buttonYaw = wrap(buttonYaw + (turned - Math.signum(turned) * 0.35f) * 0.08f);
+            }
+            if (raised > 0.3f) buttonPitch += (raised - 0.3f) * 0.08f;
+            else if (raised < -0.9f) buttonPitch += (raised + 0.9f) * 0.08f;
+            int size = screenW / 7;
+            int left = centre + screenW / 2 - size / 2
+                    + (int) (wrap(buttonYaw - yaw) * pixelsPerRadian) + menuShift;
+            int drop = open[current] ? screenH : screenH / 3;
+            int low = height / 2 - drop + (int) ((buttonPitch - pitch) * pixelsPerRadian);
+            button = new int[]{left, low, size};
+            viewport(left, low, size, size);
             drawGlass(launcherTexture);
-            cursor = true;
+            if (!open[current]) {
+                boxLeft = left;
+                boxBottom = low;
+                boxWidth = boxHeight = size;
+                cursor = true;
+            }
         }
 
         if (handOver) drawHand(eye);
@@ -613,12 +635,24 @@ class VrRenderer implements GLSurfaceView.Renderer {
                 atX = ((point[0] - 0.5f) / fit[0] + 0.5f) * eye;
                 atY = ((0.5f - point[1]) / fit[1] + 0.5f) * height;
             }
+            boolean there = button != null && !resizing
+                    && Math.abs(atX + menuShift - button[0] - button[2] / 2f) < button[2] / 2f
+                    && Math.abs(atY - button[1] - button[2] / 2f) < button[2] / 2f;
+            if (there) {
+                boxLeft = button[0];
+                boxBottom = button[1];
+                boxWidth = boxHeight = button[2];
+                shift = menuShift;
+            }
             float x = (atX + shift - boxLeft) / boxWidth;
             float y = 1f - (atY - boxBottom) / boxHeight;
             cursorX = x;
             cursorY = y;
-            clampCursor(resizing);
+            if (!there) clampCursor(resizing);
             aimed = Math.abs(cursorX - x) < 0.001f && Math.abs(cursorY - y) < 0.001f;
+            onLauncher = there;
+        } else {
+            onLauncher = false;
         }
 
         if (cursor) {
@@ -626,7 +660,7 @@ class VrRenderer implements GLSurfaceView.Renderer {
             // Handles appear when the cursor is on an edge of the window
             boolean outside = cursorX < 0f || cursorX > 1f || cursorY < 0f
                     || (cursorY > 1f && cursorY < 1f + BAR_TOP / high[current]);
-            if (!showMenu && open[current] && (resizing || outside)) {
+            if (!showMenu && !onLauncher && open[current] && (resizing || outside)) {
                 drawHandles(boxLeft, boxBottom, boxWidth, boxHeight, screenW);
             }
             float alpha = resizing ? 1f : cursorAlpha();
@@ -737,6 +771,18 @@ class VrRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform2f(GLES20.glGetUniformLocation(handleProgram, "box"), w, h);
         GLES20.glUniform1f(GLES20.glGetUniformLocation(handleProgram, "alpha"),
                 resizing ? 1.15f : 0.85f);
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(handleProgram, "arc"), 0f, 0f, 0f);
+        draw(handleProgram, 0, 0, matrix, false);
+    }
+
+    /** A quarter ring whose centre is at x, y; sx and sy say which corner it is. */
+    private void corner(int x, int y, int radius, int thick, int sx, int sy) {
+        viewport(sx < 0 ? x - radius : x, sy < 0 ? y - radius : y, radius, radius);
+        GLES20.glUseProgram(handleProgram);
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(handleProgram, "alpha"),
+                resizing ? 1f : 0.85f);
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(handleProgram, "arc"), sx, sy,
+                (float) thick / radius);
         draw(handleProgram, 0, 0, matrix, false);
     }
 
@@ -744,15 +790,14 @@ class VrRenderer implements GLSurfaceView.Renderer {
     private void drawHandles(int left, int bottom, int w, int h, int screenW) {
         int t = Math.max(8, screenW / 85), length = screenW / 13;
         int x0 = left - 2 * t, x1 = left + w + t, y0 = bottom - 2 * t, y1 = bottom + h + t;
-        // corners
-        line(x0, y0, length, t);
-        line(x0, y0, t, length);
-        line(x1 + t - length, y0, length, t);
-        line(x1, y0, t, length);
-        line(x0, y1, length, t);
-        line(x0, y1 + t - length, t, length);
-        line(x1 + t - length, y1, length, t);
-        line(x1, y1 + t - length, t, length);
+        // curved corners that follow the window's own rounding
+        int round = (int) (Math.min(w, h) * 0.09f);
+        int radius = Math.max(round + 2 * t, screenW / 14);
+        int inset = Math.max(round, radius - 2 * t);
+        corner(left + inset, bottom + inset, radius, t, -1, -1);
+        corner(left + w - inset, bottom + inset, radius, t, 1, -1);
+        corner(left + inset, bottom + h - inset, radius, t, -1, 1);
+        corner(left + w - inset, bottom + h - inset, radius, t, 1, 1);
         // sides
         line(left + (w - length) / 2, y0, length, t);
         line(left + (w - length) / 2, y1, length, t);

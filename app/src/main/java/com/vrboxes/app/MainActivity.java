@@ -564,6 +564,7 @@ public class MainActivity extends Activity {
         if (tab == APPS) drawApps(canvas);
         else drawPanel(canvas);
         if (tab >= SOUND) pill(canvas, "رجوع", 0, 500, 900, 780, 980, () -> show(SETTINGS, 1));
+        if (hovered != null && renderer.showMenu) lift(bitmap, canvas, hovered);
         renderer.menu = bitmap;
     }
 
@@ -1868,11 +1869,100 @@ public class MainActivity extends Activity {
     }
 
     private void drawLauncher() {
-        Bitmap bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+        Bitmap bitmap = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
-        glass(canvas, 4, 4, 124, 124, 60);
-        drawSymbol(canvas, APPS, 64, 64, ink);
+        Paint back = paint(Color.WHITE);
+        back.setShader(new android.graphics.LinearGradient(0, 16, 0, 176, 0xf0343846, 0xf0101218,
+                android.graphics.Shader.TileMode.CLAMP));
+        back.setShadowLayer(14, 0, 0, 0xffffc94d);
+        canvas.drawCircle(96, 96, 76, back);
+        Paint ring = paint(0xffffd36a);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(6);
+        canvas.drawCircle(96, 96, 76, ring);
+        // a headset with its two lenses and strap
+        Paint white = paint(Color.WHITE);
+        canvas.drawRoundRect(48, 70, 144, 126, 20, 20, white);
+        Paint dark = paint(0xff14161d);
+        canvas.drawCircle(73, 96, 15, dark);
+        canvas.drawCircle(119, 96, 15, dark);
+        canvas.drawArc(84, 112, 108, 140, 180, 180, true, dark);
+        Paint strap = paint(Color.WHITE);
+        strap.setStyle(Paint.Style.STROKE);
+        strap.setStrokeWidth(7);
+        strap.setStrokeCap(Paint.Cap.ROUND);
+        canvas.drawArc(56, 48, 136, 100, 200, 140, false, strap);
         renderer.launcher = bitmap;
+    }
+
+    // ---------- What the cursor rests on grows and glows ----------
+
+    private android.graphics.RectF hovered;
+
+    /** The buttons of the window bar, in the bar picture. */
+    private static List<android.graphics.RectF> barButtons() {
+        List<android.graphics.RectF> all = new ArrayList<>();
+        for (int i = 0; i < 6; i++) all.add(new android.graphics.RectF(345 + i * 100, 8, 435 + i * 100, 86));
+        for (int i = 0; i < 9; i++) all.add(new android.graphics.RectF(195 + i * 100, 104, 285 + i * 100, 186));
+        float[][] low = {{300, 360}, {400, 460}, {495, 855}, {890, 950}, {976, 1064}};
+        for (float[] x : low) all.add(new android.graphics.RectF(x[0], 202, x[1], 258));
+        return all;
+    }
+
+    private void hoverStep() {
+        android.graphics.RectF now = null;
+        int slot = renderer.active;
+        float x = renderer.cursorX, y = renderer.cursorY;
+        if (renderer.showMenu) {
+            if (tab != KEYBOARD) {
+                for (Hit hit : hits) {
+                    if (hit.area.contains(x * VrRenderer.WIDTH, y * VrRenderer.MENU_HEIGHT)) {
+                        now = new android.graphics.RectF(hit.area);
+                        break;
+                    }
+                }
+            }
+        } else if (slots[slot] != null && !renderer.onLauncher && moving < 0 && !gameMode) {
+            float high = renderer.high[slot];
+            float bx = ((x - 0.5f) * renderer.wide[slot] + 0.5f) * 1280;
+            float by = ((y - 1f) * high - VrRenderer.BAR_TOP) / VrRenderer.BAR_HEIGHT * 260;
+            for (android.graphics.RectF button : barButtons()) {
+                if (button.contains(bx, by)) now = button;
+            }
+        }
+        if (now == null ? hovered == null : now.equals(hovered)) return;
+        hovered = now;
+        if (renderer.showMenu) drawMenu();
+        else if (slots[slot] != null) drawBar();
+    }
+
+    /** Draws one part of a picture again, larger, inside a white and gold glow. */
+    private void lift(Bitmap bitmap, Canvas canvas, android.graphics.RectF area) {
+        android.graphics.Rect from = new android.graphics.Rect();
+        area.roundOut(from);
+        if (!from.intersect(0, 0, bitmap.getWidth(), bitmap.getHeight())) return;
+        Bitmap piece = Bitmap.createBitmap(bitmap, from.left, from.top, from.width(), from.height());
+        float grow = from.width() > 500 ? 1.03f : 1.14f;
+        float w = from.width() * grow / 2, h = from.height() * grow / 2;
+        android.graphics.RectF to = new android.graphics.RectF(from.exactCenterX() - w,
+                from.exactCenterY() - h, from.exactCenterX() + w, from.exactCenterY() + h);
+        float round = Math.min(w, h) * 0.55f;
+        android.graphics.Path shape = new android.graphics.Path();
+        shape.addRoundRect(to, round, round, android.graphics.Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(shape);
+        canvas.drawBitmap(piece, null, to, paint(Color.WHITE));
+        canvas.restore();
+        Paint gold = paint(0xffffd36a);
+        gold.setStyle(Paint.Style.STROKE);
+        gold.setStrokeWidth(6);
+        gold.setShadowLayer(18, 0, 0, 0xffffc94d);
+        canvas.drawRoundRect(to, round, round, gold);
+        Paint white = paint(Color.WHITE);
+        white.setStyle(Paint.Style.STROKE);
+        white.setStrokeWidth(2);
+        white.setShadowLayer(8, 0, 0, Color.WHITE);
+        canvas.drawRoundRect(to, round, round, white);
     }
 
     private void arrow(Canvas canvas, float x, float y, boolean down, boolean end, Paint p) {
@@ -1887,74 +1977,82 @@ public class MainActivity extends Activity {
         Canvas canvas = new Canvas(bitmap);
         barFor = slots[renderer.active];
         if (moving >= 0 || gameMode) {
-            pane(canvas, 100, 40, 1180, 130, 45);
+            glass(canvas, 100, 100, 1180, 190, 45);
             label(canvas, gameMode ? "وضع اللعب: للرجوع زر الوسط أو Select + Start"
-                    : "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 98, 36, Color.WHITE);
+                    : "دير راسك للمكان الي تريده، واضغط حتى يثبت", 640, 158, 36);
             renderer.bar = bitmap;
             return;
         }
-        int slot = renderer.active;
-        boolean site = slots[slot] != null && isSite(slot);
-        Paint p = outline(Color.WHITE);
-        p.setStrokeWidth(5);
-        float top = 6;
-        if (site) {  // video buttons for the websites
-            pane(canvas, 340, 4, 940, 90, 43);
-            float y = 47;
-            for (int i = 0; i < 2; i++) {
-                float x = i == 0 ? 390 : 590;
-                canvas.drawArc(x - 17, y - 17, x + 17, y + 17, i == 0 ? 230 : -50,
-                        i == 0 ? -290 : 290, false, p);
-                float head = i == 0 ? x - 11 : x + 11;
-                canvas.drawLine(head, y - 14, head, y - 26, p);
-                canvas.drawLine(head, y - 14, head + (i == 0 ? 12 : -12), y - 14, p);
-            }
-            android.graphics.Path play = new android.graphics.Path();
-            play.moveTo(478, y - 17);
-            play.lineTo(506, y);
-            play.lineTo(478, y + 17);
-            play.close();
-            canvas.drawPath(play, p);
-            label(canvas, "×1", 690, y + 12, 34, Color.WHITE);
-            canvas.drawLine(776, y + 14, 804, y - 14, p);
-            canvas.drawLine(788, y - 14, 804, y - 14, p);
-            canvas.drawLine(804, y - 14, 804, y + 2, p);
-            canvas.drawLine(776, y + 14, 776, y - 2, p);
-            canvas.drawLine(776, y + 14, 792, y + 14, p);
-            canvas.drawRect(868, y - 8, 882, y + 8, p);
-            canvas.drawLine(882, y - 8, 896, y - 18, p);
-            canvas.drawLine(896, y - 18, 896, y + 18, p);
-            canvas.drawLine(896, y + 18, 882, y + 8, p);
-            canvas.drawLine(904, y - 9, 918, y + 9, p);
-            canvas.drawLine(918, y - 9, 904, y + 9, p);
-            top = 100;
+        Paint p = outline(ink);
+
+        // Top: back ten seconds, play, forward, speed, bigger, mute
+        glass(canvas, 340, 4, 940, 90, 43);
+        float y = 47;
+        for (int i = 0; i < 2; i++) {
+            float x = i == 0 ? 390 : 590;
+            canvas.drawArc(x - 18, y - 18, x + 18, y + 18, i == 0 ? 230 : -50, i == 0 ? -290 : 290,
+                    false, p);
+            float head = i == 0 ? x - 11 : x + 11;
+            canvas.drawLine(head, y - 15, head, y - 27, p);
+            canvas.drawLine(head, y - 15, head + (i == 0 ? 12 : -12), y - 15, p);
         }
-        pane(canvas, 300, top, 980, top + 86, 43);
-        float y = top + 43;
-        // Left to right: forward, bottom, down, up, top, settings, rotate, search, back
-        Paint dim = outline(site ? Color.WHITE : 0x55ffffff);
-        dim.setStrokeWidth(5);
-        canvas.drawLine(358, y - 15, 344, y, dim);
-        canvas.drawLine(344, y, 358, y + 15, dim);
-        arrow(canvas, 424, y - 4, true, true, p);
-        arrow(canvas, 496, y, true, false, p);
-        arrow(canvas, 568, y, false, false, p);
-        arrow(canvas, 640, y + 4, false, true, p);
-        for (int i = -1; i <= 1; i++) {
-            float line = y + i * 13, knob = 712 + (i == 0 ? 7 : -7);
-            canvas.drawLine(694, line, 730, line, p);
-            canvas.drawCircle(knob, line, 4, p);
+        android.graphics.Path play = new android.graphics.Path();
+        play.moveTo(478, y - 17);
+        play.lineTo(506, y);
+        play.lineTo(478, y + 17);
+        play.close();
+        canvas.drawPath(play, p);
+        label(canvas, "×1", 690, y + 12, 34);
+        canvas.drawLine(776, y + 14, 804, y - 14, p);
+        canvas.drawLine(788, y - 14, 804, y - 14, p);
+        canvas.drawLine(804, y - 14, 804, y + 2, p);
+        canvas.drawLine(776, y + 14, 776, y - 2, p);
+        canvas.drawLine(776, y + 14, 792, y + 14, p);
+        canvas.drawRect(868, y - 8, 882, y + 8, p);
+        canvas.drawLine(882, y - 8, 896, y - 18, p);
+        canvas.drawLine(896, y - 18, 896, y + 18, p);
+        canvas.drawLine(896, y + 18, 882, y + 8, p);
+        canvas.drawLine(904, y - 9, 918, y + 9, p);
+        canvas.drawLine(918, y - 9, 904, y + 9, p);
+
+        // Middle: bottom, down, up, top, settings, rotate, voice, search, back
+        glass(canvas, 190, 100, 1090, 190, 45);
+        y = 145;
+        arrow(canvas, 240, y - 4, true, true, p);
+        arrow(canvas, 340, y, true, false, p);
+        arrow(canvas, 440, y, false, false, p);
+        arrow(canvas, 540, y + 4, false, true, p);
+        drawSymbol(canvas, SETTINGS, 640, y, ink);
+        canvas.drawRoundRect(727, y - 22, 753, y + 22, 7, 7, p);
+        canvas.drawRoundRect(830, y - 26, 850, y + 4, 10, 10, p);
+        canvas.drawArc(820, y - 18, 860, y + 14, 0, 180, false, p);
+        canvas.drawLine(840, y + 14, 840, y + 26, p);
+        canvas.drawCircle(936, y - 4, 17, p);
+        canvas.drawLine(948, y + 8, 962, y + 22, p);
+        canvas.drawLine(1032, y - 18, 1050, y, p);
+        canvas.drawLine(1050, y, 1032, y + 18, p);
+
+        // Bottom: menu, close, move, pin, game
+        y = 230;
+        glass(canvas, 304, y - 26, 356, y + 26, 26);
+        for (int i = 0; i < 4; i++) {
+            float l = 318 + (i % 2) * 14, t = y - 12 + (i / 2) * 14;
+            canvas.drawRoundRect(l, t, l + 10, t + 10, 3, 3, paint(ink));
         }
-        canvas.drawRoundRect(773, y - 20, 795, y + 20, 6, 6, p);
-        canvas.drawCircle(852, y - 3, 14, p);
-        canvas.drawLine(862, y + 7, 874, y + 19, p);
-        canvas.drawLine(922, y - 15, 936, y, p);
-        canvas.drawLine(936, y, 922, y + 15, p);
-        float low = top + 134;
-        pane(canvas, 380, low - 26, 432, low + 26, 26);
-        canvas.drawLine(397, low - 9, 415, low + 9, p);
-        canvas.drawLine(415, low - 9, 397, low + 9, p);
-        canvas.drawRoundRect(465, low - 6, 865, low + 6, 6, 6, paint(0xb0ffffff));
+        glass(canvas, 404, y - 26, 456, y + 26, 26);
+        canvas.drawLine(421, y - 9, 439, y + 9, p);
+        canvas.drawLine(439, y - 9, 421, y + 9, p);
+        canvas.drawRoundRect(500, y - 6, 850, y + 6, 6, 6, paint(0xa6ffffff));
+        glass(canvas, 894, y - 26, 946, y + 26, 26);
+        if (pinned) canvas.drawCircle(920, y, 24, paint(ACCENT));
+        canvas.drawCircle(920, y - 7, 9, p);
+        canvas.drawLine(920, y + 2, 920, y + 18, p);
+        glass(canvas, 980, y - 26, 1060, y + 26, 26);
+        canvas.drawRoundRect(996, y - 14, 1044, y + 14, 12, 12, p);
+        canvas.drawLine(1005, y, 1015, y, p);
+        canvas.drawLine(1010, y - 5, 1010, y + 5, p);
+        canvas.drawPoint(1032, y, p);
+        if (hovered != null && !renderer.showMenu) lift(bitmap, canvas, hovered);
         renderer.bar = bitmap;
     }
 
@@ -1980,37 +2078,47 @@ public class MainActivity extends Activity {
         float px = x * 1280, py = y * 260;
         int slot = renderer.active;
         if (moving >= 0 || gameMode || slots[slot] == null) return;
-        boolean site = isSite(slot);
-        float top = site ? 100 : 6;
-        if (site && py < 95) {
+        if (py < 95) {
             if (px < 340 || px >= 940) return;
             switch ((int) ((px - 340) / 100)) {
                 case 0: mediaKey(KeyEvent.KEYCODE_MEDIA_REWIND); break;
                 case 1: mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); break;
                 case 2: mediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD); break;
-                case 3: mediaKey(KeyEvent.KEYCODE_MEDIA_STEP_FORWARD); break;
+                case 3:
+                    if (isSite(slot)) mediaKey(KeyEvent.KEYCODE_MEDIA_STEP_FORWARD);
+                    else message("تغيير السرعة يشتغل بنسخ المواقع بس");
+                    break;
                 case 4: enlarge(); break;
-                default: mediaKey(KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD);
+                default: mediaKey(isSite(slot) ? KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD
+                        : KeyEvent.KEYCODE_VOLUME_MUTE);
             }
-        } else if (py >= top - 4 && py < top + 96) {
-            if (px < 315 || px >= 965) return;
-            switch (Math.min(8, (int) ((px - 315) / 72))) {
-                case 0: if (site) mediaKey(KeyEvent.KEYCODE_FORWARD); break;
-                case 1: scroll(true, 6); break;
-                case 2: scroll(true, 1); break;
-                case 3: scroll(false, 1); break;
-                case 4: scroll(false, 6); break;
-                case 5:
+        } else if (py < 195) {
+            if (px < 190 || px >= 1090) return;
+            switch ((int) ((px - 190) / 100)) {
+                case 0: scroll(true, 6); break;
+                case 1: scroll(true, 1); break;
+                case 2: scroll(false, 1); break;
+                case 3: scroll(false, 6); break;
+                case 4:
                     showMenu(true);
                     show(SETTINGS, 0);
                     break;
-                case 6: rotate(); break;
+                case 5: rotate(); break;
+                case 6: listen(); break;
                 case 7: showKeyboard(); break;
                 default: appBack();
             }
-        } else if (py >= top + 100 && py < top + 170) {
-            if (px >= 370 && px < 445) closeWindow(slot);
-            else if (px >= 450 && px < 890) startMoving();
+        } else if (px >= 290 && px < 380) {
+            showMenu(true);
+        } else if (px >= 390 && px < 480) {
+            closeWindow(slot);
+        } else if (px >= 490 && px < 870) {
+            startMoving();
+        } else if (px >= 885 && px < 960) {
+            pinned = !pinned;
+            drawBar();
+        } else if (px >= 970 && px < 1070) {
+            enterGame();
         }
     }
 
@@ -2118,6 +2226,10 @@ public class MainActivity extends Activity {
         resizeX = x < 0f || x > 1f;
         resizeY = y < 0f || y > 1f;
         if (!resizeX && !resizeY) return false;
+        // near a corner, either side counts as the corner
+        boolean nearX = x < 0.12f || x > 0.88f, nearY = y < 0.14f || y > 0.86f;
+        if (resizeX && nearY) resizeY = true;
+        if (resizeY && nearX) resizeX = true;
         grabX = Math.abs(x - 0.5f);
         grabY = Math.abs(y - 0.5f);
         startWide = renderer.wide[slot];
@@ -2179,6 +2291,7 @@ public class MainActivity extends Activity {
 
     private void showMenu(boolean show) {
         renderer.showMenu = show;
+        hovered = null;
         renderer.cursorX = Math.max(0f, Math.min(1f, renderer.cursorX));
         renderer.cursorY = Math.max(0f, Math.min(1f, renderer.cursorY));
         if (show) leaveGame();
@@ -2248,6 +2361,8 @@ public class MainActivity extends Activity {
         }
     };
 
+    private boolean onButton;
+
     private void press() {
         renderer.poke();
         // A click also puts down a window that is being moved or resized
@@ -2257,7 +2372,8 @@ public class MainActivity extends Activity {
             swallow = true;
             return;
         }
-        if (grabEdge()) return;
+        onButton = !renderer.showMenu && renderer.onLauncher;
+        if (!onButton && grabEdge()) return;
         pressed = true;
         pressX = renderer.cursorX;
         pressY = renderer.cursorY;
@@ -2279,6 +2395,10 @@ public class MainActivity extends Activity {
         if (!pressed) return;
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
+        if (onButton) {
+            if (renderer.onLauncher) showMenu(true);
+            return;
+        }
 
         if (renderer.showMenu) {
             float px = x * VrRenderer.WIDTH, py = y * VrRenderer.MENU_HEIGHT;
@@ -2427,6 +2547,7 @@ public class MainActivity extends Activity {
             if (renderer.resizing && (renderer.gaze || handVisible())) resizeStep();
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
+            hoverStep();
             // the bar differs between windows
             if (slots[renderer.active] != null && !slots[renderer.active].equals(barFor)) drawBar();
             // 90 and 270 degrees are the two ways of holding the phone sideways
