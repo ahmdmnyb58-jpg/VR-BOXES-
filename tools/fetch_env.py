@@ -1,7 +1,7 @@
 """Downloads the 360 photos for the environments (Poly Haven, CC0) at build time."""
 import json, os, urllib.request
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 # environment -> preferred asset ids, then words to search for if none exists
 WANTED = {
@@ -45,6 +45,21 @@ for name, (ids, words) in WANTED.items():
                 # the same real forest, graded to look like night
                 photo = photo.point([int(255 * (i / 255) ** 1.5 * gain)
                                      for gain in (0.24, 0.31, 0.46) for i in range(256)])
+            if name == "snownight":
+                photo = photo.point([int(255 * (i / 255) ** 1.3 * gain)
+                                     for gain in (0.3, 0.4, 0.62) for i in range(256)])
+            if name == "beach":
+                # turn around so that the sea is straight ahead
+                photo = ImageChops.offset(photo, 2048, 0)
+            if name == "storm":
+                # this photo is only sky: paint dark open ground under the horizon
+                shade = Image.effect_noise((256, 128), 22).resize((4096, 1024), Image.BICUBIC)
+                ground = Image.merge("RGB", [shade.point(lambda i, g=g: int(i * g))
+                                             for g in (0.27, 0.3, 0.27)])
+                fade = Image.linear_gradient("L").resize((1, 1024)).point(
+                    lambda i: min(255, i * 14)).resize((4096, 1024))
+                lower = Image.composite(ground, photo.crop((0, 1024, 4096, 2048)), fade)
+                photo.paste(lower, (0, 1024))
             photo.save("app/src/main/assets/env/%s.jpg" % name, quality=85)
             chosen.append("%s=%s" % (name, asset))
             break

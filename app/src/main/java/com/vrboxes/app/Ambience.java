@@ -20,7 +20,7 @@ final class Ambience {
     private volatile Thread player;
     private static final String[] FILES =
             {"rain", "wind", "waves", "fire", "thunder", "crickets", "birds", "crowd"};
-    private static final int THUNDER = 4, FIRE = 3, BIRDS = 6;
+    private static final int THUNDER = 4;
     private final AssetManager assets;
     private final Runnable lightning;
     private final Heading head;
@@ -60,6 +60,26 @@ final class Ambience {
 
     synchronized void stop() {
         player = null;
+    }
+
+    /** Where a sound comes from, in radians to the right of ahead; NaN if it is all around. */
+    private static float direction(String scene, int k) {
+        switch (scene + ":" + FILES[k]) {
+            case "campfire:fire":
+            case "beach:waves":
+            case "sunrise:waves": return 0f;
+            case "lake:waves": return 0.4f;
+            case "rainforest:birds":
+            case "forest:birds": return 1.4f;
+            case "beach:birds":
+            case "lake:birds": return -1.2f;
+            case "desertnight:crickets": return 1.2f;
+            case "stars:crickets":
+            case "sandstorm:wind":
+            case "snownight:wind": return -1.4f;
+            case "lounge:crowd": return -1.0f;
+            default: return Float.NaN;
+        }
     }
 
     /** How much of each sound a place has. */
@@ -186,10 +206,10 @@ final class Ambience {
                 heard[k] += (Math.min(1f, target[k]) - heard[k]) * 0.08f;
                 float loud = heard[k] * wanted;
                 float left1 = loud, right1 = loud;
-                if (k == FIRE || (k == BIRDS && "rainforest".equals(place))) {
-                    // the source stays where it is: turn right and it moves to the left ear.
-                    // The fire is straight ahead, the rainforest birds are off to the right
-                    float yaw = head.yaw() - (k == BIRDS ? 1.4f : 0f);
+                float from = direction(place, k);
+                if (!Float.isNaN(from)) {
+                    // the source stays where it is: turn right and it moves to the left ear
+                    float yaw = head.yaw() - from;
                     float side1 = (float) Math.sin(yaw);
                     float far = 0.72f + 0.28f * (float) Math.cos(yaw);
                     left1 = loud * far * (side1 > 0 ? 1f : 1f + 0.9f * side1);
