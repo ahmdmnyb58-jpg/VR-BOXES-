@@ -243,7 +243,7 @@ public class MainActivity extends Activity {
         ambience.start();
         if (rotationSensor != null) {
             sensors.registerListener(headListener, rotationSensor,
-                    SensorManager.SENSOR_DELAY_GAME);
+                    5000);
         }
     }
 
@@ -473,7 +473,9 @@ public class MainActivity extends Activity {
 
     // ---------- What the cursor rests on grows and glows ----------
 
-    private android.graphics.RectF hovered;
+    private android.graphics.RectF hovered, resting;
+    private long restingSince;
+    private final java.util.Map<String, Drawable> icons = new java.util.HashMap<>();
 
     /** The buttons of the window bar, in the bar picture. */
     private static List<android.graphics.RectF> barButtons() {
@@ -507,6 +509,13 @@ public class MainActivity extends Activity {
                 if (button.contains(bx, by)) now = button;
             }
         }
+        // sweeping across the menu must not redraw it on every button passed
+        long clock = android.os.SystemClock.uptimeMillis();
+        if (now == null ? resting != null : !now.equals(resting)) {
+            resting = now;
+            restingSince = clock;
+        }
+        if (clock - restingSince < 120) return;
         if (now == null ? hovered == null : now.equals(hovered)) return;
         hovered = now;
         if (renderer.showMenu) drawMenu();
@@ -902,7 +911,8 @@ public class MainActivity extends Activity {
             // First app is on the right
             float cx = top ? 640 + (2 - i) * 180 : 640 + (1.5f - (i - 5)) * 180;
             float cy = top ? 330 : 560;
-            drawRoundIcon(canvas, info.loadIcon(getPackageManager()), (int) cx, (int) cy, 68, true);
+            drawRoundIcon(canvas, icons.computeIfAbsent(info.activityInfo.name,
+                    k -> info.loadIcon(getPackageManager())), (int) cx, (int) cy, 68, true);
             String name = label(info);
             if (name.length() > 13) name = name.substring(0, 12) + "…";
             label(canvas, name, cx, cy + 112, 30);

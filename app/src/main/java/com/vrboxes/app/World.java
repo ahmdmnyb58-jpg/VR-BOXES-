@@ -358,7 +358,7 @@ final class World {
     /** Banks of mist or dust all around, sliding sideways. */
     private void mist(float time, float red, float green, float blue, float speed) {
         GLES20.glUniform3f(GLES20.glGetUniformLocation(hearth, "haze"), red, green, blue);
-        for (int ring = 0; ring < 2; ring++) {
+        for (int ring = 0; ring < 1; ring++) {
             float far = ring == 0 ? 7f : 4.2f;
             for (int i = 0; i < 5; i++) {
                 face = i * 1.2566f + ring * 0.63f;

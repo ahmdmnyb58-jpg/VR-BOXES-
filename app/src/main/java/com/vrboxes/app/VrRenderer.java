@@ -373,8 +373,10 @@ class VrRenderer implements GLSurfaceView.Renderer {
             // Android bitmaps have premultiplied alpha
             GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-            world.drawAir(here, yaw, pitch, tall, time, depth ? side * 0.032f : 0f,
-                    eye * drawnScale / 1.4f);
+            if (!soft) {
+                world.drawAir(here, yaw, pitch, tall, time, depth ? side * 0.032f : 0f,
+                        eye * drawnScale / 1.4f);
+            }
 
             // The window in use is drawn last so it stays on top
             for (int pass = 0; pass < WINDOWS; pass++) {
