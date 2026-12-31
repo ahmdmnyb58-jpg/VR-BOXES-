@@ -104,6 +104,47 @@ public class VrService extends IVrService.Stub {
         }
     }
 
+    private final long[] downAt = new long[3];
+
+    /** One finger event, put straight into the window's display. */
+    @Override
+    public boolean touch(int slot, int action, float x, float y) {
+        int display = id(slot);
+        if (display < 0) return false;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (action == android.view.MotionEvent.ACTION_DOWN) downAt[slot] = now;
+        android.view.MotionEvent.PointerProperties finger =
+                new android.view.MotionEvent.PointerProperties();
+        finger.id = 0;
+        finger.toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+        android.view.MotionEvent.PointerCoords at = new android.view.MotionEvent.PointerCoords();
+        at.x = x;
+        at.y = y;
+        at.pressure = action == android.view.MotionEvent.ACTION_UP ? 0f : 1f;
+        at.size = 1f;
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(downAt[slot], now, action,
+                1, new android.view.MotionEvent.PointerProperties[]{finger},
+                new android.view.MotionEvent.PointerCoords[]{at}, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            android.view.MotionEvent.class.getMethod("setDisplayId", int.class)
+                    .invoke(event, display);
+            Class<?> manager;
+            try {
+                manager = Class.forName("android.hardware.input.InputManagerGlobal");
+            } catch (ClassNotFoundException older) {
+                manager = Class.forName("android.hardware.input.InputManager");
+            }
+            Object input = manager.getMethod("getInstance").invoke(null);
+            return (Boolean) manager.getMethod("injectInputEvent",
+                    android.view.InputEvent.class, int.class).invoke(input, event, 0);
+        } catch (Throwable t) {
+            return false;  // the app falls back to the input command
+        } finally {
+            event.recycle();
+        }
+    }
+
     /** Gives the controller back to the VR app on the phone's own screen. */
     @Override
     public void focus() {

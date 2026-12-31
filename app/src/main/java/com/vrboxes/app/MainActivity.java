@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
 
     private final Shizuku.UserServiceArgs serviceArgs = new Shizuku.UserServiceArgs(
             new ComponentName("com.vrboxes.app", VrService.class.getName()))
-            .daemon(false).processNameSuffix("vr").version(6);
+            .daemon(false).processNameSuffix("vr").version(12);
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -265,6 +265,7 @@ public class MainActivity extends Activity {
         Shizuku.removeRequestPermissionResultListener(permissionListener);
         if (service != null) Shizuku.unbindUserService(serviceArgs, connection, true);
         worker.shutdown();
+        fingers.shutdown();
         super.onDestroy();
     }
 
@@ -300,8 +301,11 @@ public class MainActivity extends Activity {
                 yawCentre = yawNow;
                 needCentre = false;
             }
-            renderer.yaw = wrap(yawNow - yawCentre);
-            renderer.pitch = (float) Math.asin(Math.max(-1f, Math.min(1f, z)));
+            float turn = wrap(wrap(yawNow - yawCentre) - renderer.yaw);
+            float rise = (float) Math.asin(Math.max(-1f, Math.min(1f, z))) - renderer.pitch;
+            float share = Math.min(1f, 0.15f + (float) Math.hypot(turn, rise) * 100f);
+            renderer.yaw = wrap(renderer.yaw + turn * share);
+            renderer.pitch += rise * share;
             if (moving >= 0) {
                 renderer.angle[moving] = renderer.yaw;
                 renderer.tilt[moving] = renderer.pitch;
@@ -905,6 +909,8 @@ public class MainActivity extends Activity {
     private void drawApps(Canvas canvas) {
         glass(canvas, 140, 200, 1140, 800, 70);
         int first = page * PER_PAGE;
+        canvas.saveLayerAlpha(140, 200, 1140, 800, (int) (255 * slide));
+        canvas.translate((1f - slide) * slideFrom * 320, 0);
         for (int i = 0; i < PER_PAGE && first + i < apps.size(); i++) {
             ResolveInfo info = apps.get(first + i);
             boolean top = i < 5;
@@ -918,6 +924,7 @@ public class MainActivity extends Activity {
             label(canvas, name, cx, cy + 112, 30);
             hits.add(new Hit(cx - 85, cy - 80, cx + 85, cy + 130, () -> open(info)));
         }
+        canvas.restore();
         int pages = Math.max(1, (apps.size() + PER_PAGE - 1) / PER_PAGE);
         button(canvas, ">", 1165, 400, 1255, 490, false, () -> turnPage(-1));
         button(canvas, "<", 25, 400, 115, 490, false, () -> turnPage(1));
@@ -1720,16 +1727,80 @@ public class MainActivity extends Activity {
         applyLens();
     }
 
+    private long slideAt;
+    private float slide = 1f;  // how far the new page of apps has come in
+    private int slideFrom;
+
+    private void slideStep() {
+        if (slide >= 1f) return;
+        float t = Math.min(1f, (android.os.SystemClock.uptimeMillis() - slideAt) / 260f);
+        slide = 1f - (1f - t) * (1f - t) * (1f - t);
+        if (t >= 1f) slide = 1f;
+        if (renderer.showMenu) drawMenu();
+    }
+
     private void turnPage(int step) {
         int pages = Math.max(1, (apps.size() + PER_PAGE - 1) / PER_PAGE);
         page = (page + step + pages) % pages;
-        drawMenu();
+        slideFrom = -step;
+        slide = 0f;
+        drawMenu();  // loads the new icons before the movement starts
+        slideAt = android.os.SystemClock.uptimeMillis();
     }
 
     // ---------- Actions ----------
 
     private interface Action {
         void run(IVrService service) throws Exception;
+    }
+
+    private final ExecutorService fingers = Executors.newSingleThreadExecutor();
+    private int touching = -1;  // the window a finger is down on
+    private float sentX, sentY;
+    private boolean dragged;
+    private volatile boolean injects = true;
+
+    private final Runnable refocus = () -> {
+        IVrService s = service;
+        if (s == null || gameMode || touching >= 0) return;
+        worker.execute(() -> {
+            try {
+                s.focus();
+            } catch (Exception e) {
+                message(e.toString());
+            }
+        });
+    };
+
+    private void refocusSoon() {
+        handler.removeCallbacks(refocus);
+        handler.postDelayed(refocus, 350);
+    }
+
+    private void finger(int slot, int action, float x, float y) {
+        IVrService s = service;
+        if (s == null) return;
+        float px = Math.max(0f, Math.min(1f, x)) * (slotWidth[slot] - 1);
+        float py = Math.max(0f, Math.min(1f, y)) * (slotHeight[slot] - 1);
+        fingers.execute(() -> {
+            try {
+                if (!s.touch(slot, action, px, py)) injects = false;
+            } catch (Exception e) {
+                injects = false;
+            }
+        });
+    }
+
+    /** While the button is held and the cursor travels, the finger travels with it. */
+    private void dragStep() {
+        if (touching < 0) return;
+        float x = renderer.cursorX, y = renderer.cursorY;
+        if (!dragged && Math.hypot(x - pressX, y - pressY) <= 0.04) return;
+        dragged = true;
+        if (Math.hypot(x - sentX, y - sentY) < 0.003) return;
+        sentX = x;
+        sentY = y;
+        finger(touching, android.view.MotionEvent.ACTION_MOVE, x, y);
     }
 
     /** Sends a command, then takes focus back so the controller keeps working. */
@@ -1742,8 +1813,7 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 action.run(s);
-                Thread.sleep(150);
-                if (!gameMode) s.focus();
+                refocusSoon();
             } catch (Exception e) {
                 message(e.toString());
             }
@@ -1754,6 +1824,10 @@ public class MainActivity extends Activity {
     private final Runnable longPress = () -> {
         if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < (renderer.gaze ? 0.05 : 0.02)) {
             pressed = false;
+            if (touching >= 0) {
+                finger(touching, android.view.MotionEvent.ACTION_CANCEL, pressX, pressY);
+                touching = -1;
+            }
             showMenu(!renderer.showMenu);
             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         }
@@ -1774,6 +1848,15 @@ public class MainActivity extends Activity {
         pressY = renderer.cursorY;
         handler.removeCallbacks(longPress);
         handler.postDelayed(longPress, 600);
+        int slot = renderer.active;
+        if (injects && !renderer.showMenu && slots[slot] != null && pressX >= 0f && pressX <= 1f
+                && pressY >= 0f && pressY <= 1f) {
+            touching = slot;
+            dragged = false;
+            sentX = pressX;
+            sentY = pressY;
+            finger(slot, android.view.MotionEvent.ACTION_DOWN, pressX, pressY);
+        }
     }
 
     private void release() {
@@ -1790,6 +1873,14 @@ public class MainActivity extends Activity {
         if (!pressed) return;
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
+        if (touching >= 0) {
+            // a finger that hardly moved is a tap exactly where it went down
+            finger(touching, android.view.MotionEvent.ACTION_UP,
+                    dragged ? x : pressX, dragged ? y : pressY);
+            touching = -1;
+            refocusSoon();
+            return;
+        }
 
         if (renderer.showMenu) {
             float px = x * VrRenderer.WIDTH, py = y * VrRenderer.MENU_HEIGHT;
@@ -1920,6 +2011,8 @@ public class MainActivity extends Activity {
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
             hoverStep();
+            dragStep();
+            slideStep();
             handler.postDelayed(this, 16);
         }
     };

@@ -308,11 +308,11 @@ final class World {
         boolean sea = place.equals("beach"), dawn = place.equals("sunrise");
         GLES20.glUniform2f(GLES20.glGetUniformLocation(sky, "shore"),
                 sea ? 0.497f : dawn ? 0.497f : 0.505f, sea ? 0.53f : dawn ? 0.56f : 0.555f);
-        set(sky, "swell", place.equals("lake") ? 0.15f : 1f);
+        set(sky, "swell", place.equals("lake") ? 0.06f : 0.4f);
         set(sky, "drift", is(place, "storm") ? 0.006f : 0);
         set(sky, "lamp", is(place, "lounge") ? 1 : 0);
         set(sky, "water", is(place, "beach", "sunrise", "lake") ? 1 : 0);
-        set(sky, "sway", is(place, "forest", "rainforest") ? 1 : 0);
+        set(sky, "sway", 0);
         set(sky, "twinkle", is(place, "stars", "desertnight") ? 1 : 0);
         set(sky, "fire", is(place, "campfire") ? 1 : 0);
         set(sky, "sand", is(place, "sandstorm") ? 1 : 0);

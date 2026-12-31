@@ -17,4 +17,5 @@ interface IVrService {
     void focus() = 9;
     void watch(boolean on) = 10;
     boolean exitRequested() = 11;
+    boolean touch(int slot, int action, float x, float y) = 12;
 }
