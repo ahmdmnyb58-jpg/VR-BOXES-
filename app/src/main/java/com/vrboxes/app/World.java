@@ -155,13 +155,15 @@ final class World {
                 + "else if (kind != 1.0) soft = 1.0 - smoothstep(0.4, 1.0, d);"
                 + "gl_FragColor = colour * soft; }");
 
-        // part: 0 flame, 1 light on the ground, 2 log, 3 stone
+        // part: 0 flame, 1 light on the ground, 2 log, 3 stone, 4 mist, 5 fern frond
+        // face turns a piece around the viewer, so it can stand in any direction
         hearth = program("attribute vec2 corner; varying highp vec2 at;"
-                + "uniform vec3 centre; uniform vec2 size; uniform float part; uniform float turn;" + VIEW
+                + "uniform vec3 centre; uniform vec2 size; uniform float part; uniform float turn; uniform float face;" + VIEW
                 + "void main(){ at = corner; vec3 w = centre;"
                 + "if (part == 1.0) w += vec3(corner.x * size.x, 0.0, (corner.y * 2.0 - 1.0) * size.y);"
                 + "else { vec2 q = vec2(corner.x * size.x, part == 2.0 ? (corner.y - 0.5) * size.y : corner.y * size.y);"
                 + "w.x += q.x * cos(turn) - q.y * sin(turn); w.y += q.x * sin(turn) + q.y * cos(turn); }"
+                + "w.xz = vec2(w.x * cos(face) - w.z * sin(face), w.x * sin(face) + w.z * cos(face));"
                 + "gl_Position = view(w); }",
                 "precision highp float; varying highp vec2 at;"
                 + "uniform float part; uniform float time; uniform float seed;"
@@ -190,6 +192,21 @@ final class World {
                 + "vec3 c = vec3(0.16, 0.08, 0.04) * (0.6 + 0.6 * noise(vec2(at.x * 3.0, at.y * 14.0)));"
                 + "c += vec3(1.0, 0.36, 0.04) * crack * flicker * (1.0 - abs(at.x));"
                 + "gl_FragColor = vec4(c * edge, edge); }"
+                + "else if (part == 4.0) { vec2 q = vec2(at.x, at.y * 2.0 - 1.0);"
+                + "float n = noise(vec2(at.x * 2.5 - t * 0.22 + seed, at.y * 3.0)) * 0.65"
+                + "+ noise(vec2(at.x * 6.0 - t * 0.4, at.y * 7.0 + seed)) * 0.35;"
+                + "float a = max(0.0, 1.0 - q.x * q.x) * max(0.0, 1.0 - q.y * q.y) * smoothstep(0.3, 0.8, n) * 0.42;"
+                + "gl_FragColor = vec4(vec3(0.55, 0.66, 0.68) * a, a); }"
+                + "else if (part == 5.0) {"
+                + "float leaf = fract(at.y * 13.0 - abs(at.x) * 2.6);"
+                + "float wide = (1.0 - at.y) * smoothstep(0.0, 0.25, at.y) * 1.25;"
+                + "float blade = smoothstep(0.0, 0.2, leaf) * (1.0 - smoothstep(0.55, 0.8, leaf));"
+                + "float a = blade * (1.0 - smoothstep(wide * 0.8, wide + 0.02, abs(at.x)));"
+                + "a = max(a, 1.0 - smoothstep(0.02, 0.05, abs(at.x)));"
+                + "a *= 1.0 - smoothstep(0.93, 1.0, at.y);"
+                + "vec3 c = mix(vec3(0.02, 0.09, 0.04), vec3(0.11, 0.32, 0.12), at.y * 0.7 + 0.3 * noise(at * 7.0 + seed));"
+                + "c += vec3(0.25, 0.35, 0.38) * step(0.93, noise(at * 38.0 + seed)) * (0.6 + 0.4 * sin(t * 2.0 + seed));"
+                + "gl_FragColor = vec4(c * a, a); }"
                 + "else { vec2 q = vec2(at.x, at.y * 2.0 - 1.0);"
                 + "float edge = 1.0 - smoothstep(0.75, 1.0, length(q) + (noise(q * 3.0 + seed) - 0.5) * 0.4);"
                 + "vec3 c = vec3(0.26, 0.23, 0.21) * (0.6 + noise(q * 5.0 + seed));"
@@ -266,7 +283,46 @@ final class World {
         set(hearth, "part", part);
         set(hearth, "turn", turn);
         set(hearth, "seed", seed);
+        set(hearth, "face", face);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    /** Which way the next pieces stand, in radians to the right of straight ahead. */
+    private float face;
+
+    /** Drifting mist behind, then clumps of fern close by that sway, for a sense of depth. */
+    private void drawJungle(float yaw, float pitch, float tall, float time, float eye) {
+        GLES20.glUseProgram(hearth);
+        camera(hearth, yaw, pitch, tall, eye);
+        set(hearth, "time", time);
+        int corner = GLES20.glGetAttribLocation(hearth, "corner");
+        GLES20.glEnableVertexAttribArray(corner);
+        quad.position(0);
+        GLES20.glVertexAttribPointer(corner, 2, GLES20.GL_FLOAT, false, 8, quad);
+        for (int ring = 0; ring < 2; ring++) {
+            float far = ring == 0 ? 7f : 4.2f;
+            for (int i = 0; i < 5; i++) {
+                face = i * 1.2566f + ring * 0.63f;
+                float drift = (float) Math.sin(time * 0.11 + i * 2 + ring) * 0.9f;
+                piece(4, drift, -1.7f + ring * 0.2f, -far, far * 0.75f, 2.4f - ring * 0.7f, 0,
+                        i * 3.7f + ring * 11);
+            }
+        }
+        // none straight ahead, so the view and the windows stay clear
+        float[] places = {-0.75f, 0.8f, -1.55f, 1.6f, -2.4f, 2.5f, 3.14f, -0.42f, 0.48f};
+        for (int i = 0; i < places.length; i++) {
+            face = places[i];
+            float far = 1.9f + 0.35f * (i % 3);
+            for (int k = 0; k < 7; k++) {
+                float lean = (k - 3) * 0.36f;
+                float sway = (float) Math.sin(time * 1.5 + i * 1.7 + k * 0.9) * 0.07f
+                        + (float) Math.sin(time * 4.3 + k * 2.1 + i) * 0.018f;
+                piece(5, 0, -1.55f, -far - 0.03f * k, 0.22f, 0.95f - 0.09f * Math.abs(k - 3),
+                        lean + sway, i * 5 + k);
+            }
+        }
+        face = 0;
+        GLES20.glDisableVertexAttribArray(corner);
     }
 
     /** A ring of stones; only the half behind or in front of the fire. */
@@ -308,7 +364,7 @@ final class World {
         int[] kinds;
         switch (place) {
             case "campfire": drawFire(yaw, pitch, tall, time, eye); kinds = new int[]{8, 4, 9, 1}; break;
-            case "rainforest":
+            case "rainforest": drawJungle(yaw, pitch, tall, time, eye); kinds = new int[]{9, 1}; break;
             case "storm": kinds = new int[]{9, 1}; break;
             case "snownight": kinds = new int[]{2}; break;
             case "sandstorm": kinds = new int[]{3}; break;

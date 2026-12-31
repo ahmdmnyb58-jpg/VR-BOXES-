@@ -20,7 +20,7 @@ final class Ambience {
     private volatile Thread player;
     private static final String[] FILES =
             {"rain", "wind", "waves", "fire", "thunder", "crickets", "birds", "crowd"};
-    private static final int THUNDER = 4, FIRE = 3;
+    private static final int THUNDER = 4, FIRE = 3, BIRDS = 6;
     private final AssetManager assets;
     private final Runnable lightning;
     private final Heading head;
@@ -67,7 +67,7 @@ final class Ambience {
         // rain, wind, waves, fire, thunder, crickets, birds, voices
         switch (scene) {
             case "campfire": return new float[]{0.45f, 0, 0, 1f, 0, 0, 0, 0};
-            case "rainforest": return new float[]{1f, 0.2f, 0, 0, 0, 0, 0.3f, 0};
+            case "rainforest": return new float[]{0.8f, 0.15f, 0, 0, 0, 0, 0.7f, 0};
             case "storm": return new float[]{1f, 0.7f, 0, 0, 1f, 0, 0, 0};
             case "desertnight": return new float[]{0, 0.35f, 0, 0, 0, 0.6f, 0, 0};
             case "snownight": return new float[]{0, 0.6f, 0, 0, 0, 0, 0, 0};
@@ -186,9 +186,10 @@ final class Ambience {
                 heard[k] += (Math.min(1f, target[k]) - heard[k]) * 0.08f;
                 float loud = heard[k] * wanted;
                 float left1 = loud, right1 = loud;
-                if (k == FIRE) {
-                    // the fire stays where it is: turn right and it moves to the left ear
-                    float yaw = head.yaw();
+                if (k == FIRE || (k == BIRDS && "rainforest".equals(place))) {
+                    // the source stays where it is: turn right and it moves to the left ear.
+                    // The fire is straight ahead, the rainforest birds are off to the right
+                    float yaw = head.yaw() - (k == BIRDS ? 1.4f : 0f);
                     float side1 = (float) Math.sin(yaw);
                     float far = 0.72f + 0.28f * (float) Math.cos(yaw);
                     left1 = loud * far * (side1 > 0 ? 1f : 1f + 0.9f * side1);
