@@ -1755,14 +1755,11 @@ public class MainActivity extends Activity {
     }
 
     private final ExecutorService fingers = Executors.newSingleThreadExecutor();
-    private int touching = -1;  // the window a finger is down on
-    private float sentX, sentY;
-    private boolean dragged;
     private volatile boolean injects = true;
 
     private final Runnable refocus = () -> {
         IVrService s = service;
-        if (s == null || gameMode || touching >= 0) return;
+        if (s == null || gameMode || pressed) return;
         worker.execute(() -> {
             try {
                 s.focus();
@@ -1774,33 +1771,29 @@ public class MainActivity extends Activity {
 
     private void refocusSoon() {
         handler.removeCallbacks(refocus);
-        handler.postDelayed(refocus, 350);
+        handler.postDelayed(refocus, 120);
     }
 
-    private void finger(int slot, int action, float x, float y) {
-        IVrService s = service;
-        if (s == null) return;
-        float px = Math.max(0f, Math.min(1f, x)) * (slotWidth[slot] - 1);
-        float py = Math.max(0f, Math.min(1f, y)) * (slotHeight[slot] - 1);
-        fingers.execute(() -> {
-            try {
-                if (!s.touch(slot, action, px, py)) injects = false;
-            } catch (Exception e) {
-                injects = false;
+    /**
+     * A whole tap or swipe, injected after the button is let go: a finger put down while the
+     * button is still held moves focus to the window, and the release never reaches us.
+     */
+    private void gesture(int slot, int x1, int y1, int x2, int y2, boolean swipe) {
+        send(s -> {
+            if (injects && s.touch(slot, android.view.MotionEvent.ACTION_DOWN, x1, y1)) {
+                int steps = swipe ? 12 : 1;
+                for (int i = 1; i <= steps; i++) {
+                    Thread.sleep(swipe ? 14 : 30);
+                    if (swipe) s.touch(slot, android.view.MotionEvent.ACTION_MOVE,
+                            x1 + (x2 - x1) * i / (float) steps, y1 + (y2 - y1) * i / (float) steps);
+                }
+                s.touch(slot, android.view.MotionEvent.ACTION_UP, swipe ? x2 : x1, swipe ? y2 : y1);
+                return;
             }
+            injects = false;
+            if (swipe) s.swipe(slot, x1, y1, x2, y2, 250);
+            else s.tap(slot, x2, y2);
         });
-    }
-
-    /** While the button is held and the cursor travels, the finger travels with it. */
-    private void dragStep() {
-        if (touching < 0) return;
-        float x = renderer.cursorX, y = renderer.cursorY;
-        if (!dragged && Math.hypot(x - pressX, y - pressY) <= 0.04) return;
-        dragged = true;
-        if (Math.hypot(x - sentX, y - sentY) < 0.003) return;
-        sentX = x;
-        sentY = y;
-        finger(touching, android.view.MotionEvent.ACTION_MOVE, x, y);
     }
 
     /** Sends a command, then takes focus back so the controller keeps working. */
@@ -1824,10 +1817,6 @@ public class MainActivity extends Activity {
     private final Runnable longPress = () -> {
         if (pressed && Math.hypot(renderer.cursorX - pressX, renderer.cursorY - pressY) < (renderer.gaze ? 0.05 : 0.02)) {
             pressed = false;
-            if (touching >= 0) {
-                finger(touching, android.view.MotionEvent.ACTION_CANCEL, pressX, pressY);
-                touching = -1;
-            }
             showMenu(!renderer.showMenu);
             view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         }
@@ -1848,15 +1837,6 @@ public class MainActivity extends Activity {
         pressY = renderer.cursorY;
         handler.removeCallbacks(longPress);
         handler.postDelayed(longPress, 600);
-        int slot = renderer.active;
-        if (injects && !renderer.showMenu && slots[slot] != null && pressX >= 0f && pressX <= 1f
-                && pressY >= 0f && pressY <= 1f) {
-            touching = slot;
-            dragged = false;
-            sentX = pressX;
-            sentY = pressY;
-            finger(slot, android.view.MotionEvent.ACTION_DOWN, pressX, pressY);
-        }
     }
 
     private void release() {
@@ -1873,14 +1853,6 @@ public class MainActivity extends Activity {
         if (!pressed) return;
         pressed = false;
         float x = renderer.cursorX, y = renderer.cursorY;
-        if (touching >= 0) {
-            // a finger that hardly moved is a tap exactly where it went down
-            finger(touching, android.view.MotionEvent.ACTION_UP,
-                    dragged ? x : pressX, dragged ? y : pressY);
-            touching = -1;
-            refocusSoon();
-            return;
-        }
 
         if (renderer.showMenu) {
             float px = x * VrRenderer.WIDTH, py = y * VrRenderer.MENU_HEIGHT;
@@ -1905,11 +1877,7 @@ public class MainActivity extends Activity {
         int y1 = (int) (Math.min(1f, pressY) * slotHeight[slot]);
         int x2 = (int) (x * slotWidth[slot]);
         int y2 = (int) (y * slotHeight[slot]);
-        if (Math.hypot(x - pressX, y - pressY) > 0.04) {
-            send(s -> s.swipe(slot, x1, y1, x2, y2, 250));
-        } else {
-            send(s -> s.tap(slot, x2, y2));
-        }
+        gesture(slot, x1, y1, x2, y2, Math.hypot(x - pressX, y - pressY) > 0.04);
     }
 
     private void open(ResolveInfo info) {
@@ -2011,7 +1979,6 @@ public class MainActivity extends Activity {
             if (Math.abs(rightStick) > 0.6f) wheel(rightStick > 0);
             dwellStep();
             hoverStep();
-            dragStep();
             slideStep();
             handler.postDelayed(this, 16);
         }
